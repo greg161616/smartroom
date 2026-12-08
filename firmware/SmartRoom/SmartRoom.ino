@@ -8,6 +8,7 @@
 #include "trust_roots.h"
 
 bool relayState[2] = {false,false};
+bool manualOverride[2] = {false,false};
 const uint8_t relayPins[2] = {RELAY1_GPIO,RELAY2_GPIO};
 struct Settings { bool enabled; uint8_t mode; uint16_t distance; uint16_t hold; };
 Settings remote = {true,0,15,3000};
@@ -32,7 +33,8 @@ void setRelay(uint8_t ch,bool on) {
   if (relayState[ch]!=on) { relayState[ch]=on; Serial.printf("Relay %u -> %s\n",ch+1,on?"ON":"OFF"); if(!synced)bufferEvent(ch+1,on); }
 }
 void both(bool on) { setRelay(0,on); setRelay(1,on); }
-void toggleBoth() { both(!(relayState[0]&&relayState[1])); }
+void automaticBoth(bool on) { for(uint8_t i=0;i<2;i++)if(!manualOverride[i]&&relayState[i]!=on)setRelay(i,on); }
+void toggleBoth() { bool on=!(relayState[0]&&relayState[1]);for(uint8_t i=0;i<2;i++)if(!manualOverride[i]||!synced){manualOverride[i]=false;setRelay(i,on);} }
 void resetGesture() { nearStable=false;candidate=false;candidateCount=0;consumed=false;waves=0;nearSince=0;lastWave=0;absentSince=millis(); }
 void selectSettings(const Settings& s) {
   if (active.enabled!=s.enabled||active.mode!=s.mode||active.distance!=s.distance||active.hold!=s.hold) {active=s;resetGesture();}
@@ -44,7 +46,7 @@ float distanceCm() {
   unsigned long us=pulseIn(ECHO_GPIO,HIGH,15000UL);
   return us ? us*0.0343f/2.0f : -1.0f;
 }
-void finishWaves() { if(waves==1)setRelay(0,!relayState[0]);else if(waves==2)setRelay(1,!relayState[1]);waves=0; }
+void finishWaves() { if(waves==1&&(!manualOverride[0]||!synced)){manualOverride[0]=false;setRelay(0,!relayState[0]);}else if(waves==2&&(!manualOverride[1]||!synced)){manualOverride[1]=false;setRelay(1,!relayState[1]);}waves=0; }
 void gestures() {
   uint32_t now=millis();
   if (!active.enabled) return;
@@ -58,7 +60,7 @@ void gestures() {
         nearSince=now;consumed=false;
         if(active.mode==0 && waves && now-lastWave>WAVE_WINDOW_MS) finishWaves();
         if(active.mode==2) {toggleBoth();consumed=true;}
-        if(active.mode==1) both(true);
+        if(active.mode==1) automaticBoth(true);
       } else {
         absentSince=now;
         if(active.mode==0 && !consumed && now-nearSince>=80) {if(waves<3)++waves;lastWave=now;}
@@ -69,8 +71,8 @@ void gestures() {
     if(nearStable && !consumed && now-nearSince>=active.hold) {toggleBoth();waves=0;consumed=true;}
     if(!nearStable && waves && now-lastWave>=WAVE_WINDOW_MS) finishWaves();
   } else if(active.mode==1) {
-    if(nearStable && (!relayState[0]||!relayState[1])) both(true);
-    if(!nearStable && now-absentSince>=PRESENCE_OFF_MS && (relayState[0]||relayState[1])) both(false);
+    if(nearStable) automaticBoth(true);
+    if(!nearStable && now-absentSince>=PRESENCE_OFF_MS) automaticBoth(false);
   }
 }
 void serialTest() {
@@ -126,7 +128,7 @@ void syncCloud() {
     const char* id=cmd["id"]|"";int ch=cmd["channel"]|0;long ttl=cmd["ttl_ms"]|0L;
     // Deduct full request duration conservatively to avoid executing expired commands.
     if(ch<1||ch>2||strlen(id)!=36||!cmd["state"].is<bool>()||ttl<=(long)elapsed||wasReset)continue;
-    setRelay(ch-1,cmd["state"].as<bool>());strncpy(ack[ch-1],id,36);ack[ch-1][36]='\0';
+    manualOverride[ch-1]=true;setRelay(ch-1,cmd["state"].as<bool>());strncpy(ack[ch-1],id,36);ack[ch-1][36]='\0';
   }
 }
 void setup() {
