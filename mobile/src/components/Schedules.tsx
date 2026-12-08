@@ -1,4 +1,4 @@
-import React,{useEffect,useState,useCallback,useMemo} from 'react';
+import React,{useState,useCallback,useMemo} from 'react';
 import {useFocusEffect} from 'expo-router';
 import type {Mutate} from '../contexts/DeviceContext';
 import {Alert,View,StyleSheet,AppState} from 'react-native';
@@ -14,15 +14,17 @@ import {CountdownPicker} from './CountdownPicker';
 
 type Preset='custom'|'bedtime'|'morning'|'countdown';
 const labels={custom:'Schedule',bedtime:'Bedtime',morning:'Morning',countdown:'Countdown'};
-function SchedulesContent({data,busy,mutate,now,preset,seed}:{data:Snapshot;busy:boolean;mutate:Mutate;now:number;preset?:string;seed?:string}){
+function defaultScheduleTime(){return manilaDateTime(Date.now()+3600000);}
+function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'relays'|'schedules'>&{device:Pick<Snapshot['device'],'id'>;settings:Pick<Snapshot['settings'],'gesture_enabled'|'mode'>};busy:boolean;mutate:Mutate;now:number;preset?:string}){
  const t=useTheme();
- const [selection,setSelection]=useState<Preset>('custom');
- const [kind,setKind]=useState<ScheduleKind>('once');
- const [channel,setChannel]=useState(0),[state,setState]=useState(false);
- const [when,setWhen]=useState(()=>manilaDateTime(Date.now()+3600000)),[time,setTime]=useState('22:00'),[minutes,setMinutes]=useState(30);
+ const initialPreset=preset==='bedtime'||preset==='morning'||preset==='countdown'?preset:'custom';
+ const [selection,setSelection]=useState<Preset>(initialPreset);
+ const [kind,setKind]=useState<ScheduleKind>(initialPreset==='countdown'?'countdown':initialPreset==='custom'?'once':'daily');
+ const [channel,setChannel]=useState(0),[state,setState]=useState(initialPreset==='morning');
+ const [when,setWhen]=useState(defaultScheduleTime),[time,setTime]=useState(initialPreset==='morning'?'06:00':'22:00'),[minutes,setMinutes]=useState(30);
  const date=when.slice(0,10),onceTime=when.slice(11);
  const selectedTime=kind==='once'?onceTime:time;
- const [clock,setClock]=useState(Date.now());
+ const [clock,setClock]=useState(Date.now);
  const hasCountdown=data.schedules.some(s=>s.enabled&&s.kind==='countdown'&&Date.parse(s.run_at)>now);
  useFocusEffect(useCallback(()=>{
   let id:ReturnType<typeof setInterval>|null=null;
@@ -31,8 +33,7 @@ function SchedulesContent({data,busy,mutate,now,preset,seed}:{data:Snapshot;busy
   return()=>{sub.remove();if(id!==null)clearInterval(id);};
  },[hasCountdown]));
  const displayClock=Math.max(clock,now);
- function applyPreset(p:Preset){setSelection(p);setChannel(0);setState(p==='morning');setKind(p==='countdown'?'countdown':p==='custom'?'once':'daily');if(p==='bedtime')setTime('22:00');if(p==='morning')setTime('06:00');if(p==='countdown')setMinutes(30);if(p==='custom')setWhen(manilaDateTime(Date.now()+3600000));}
- useEffect(()=>{if(preset==='bedtime'||preset==='morning'||preset==='countdown')applyPreset(preset);},[preset,seed]);
+ function applyPreset(p:Preset){setSelection(p);setChannel(0);setState(p==='morning');setKind(p==='countdown'?'countdown':p==='custom'?'once':'daily');if(p==='bedtime')setTime('22:00');if(p==='morning')setTime('06:00');if(p==='countdown')setMinutes(30);if(p==='custom')setWhen(defaultScheduleTime());}
  function save(){
   const iso=kind==='once'?parseManila(when):null;const mins=minutes;
   if(kind==='once'&&(!iso||Date.parse(iso)<=Date.now())){Alert.alert('Invalid date','Select a future Philippine date and time.');return;}
@@ -84,4 +85,4 @@ function SchedulesContent({data,busy,mutate,now,preset,seed}:{data:Snapshot;busy
 }
 const local=StyleSheet.create({timer:{borderRadius:12,padding:12,alignItems:'center',gap:4},summary:{borderRadius:12,borderWidth:1,padding:12,gap:8}});
 
-export const Schedules=React.memo(SchedulesContent,(a,b)=>a.data.device.id===b.data.device.id&&a.data.relays===b.data.relays&&a.data.settings===b.data.settings&&a.data.schedules===b.data.schedules&&a.busy===b.busy&&a.mutate===b.mutate&&a.now===b.now&&a.preset===b.preset&&a.seed===b.seed);
+export const Schedules=React.memo(SchedulesContent,(a,b)=>a.data.device.id===b.data.device.id&&a.data.relays===b.data.relays&&a.data.settings.gesture_enabled===b.data.settings.gesture_enabled&&a.data.settings.mode===b.data.settings.mode&&a.data.schedules===b.data.schedules&&a.busy===b.busy&&a.mutate===b.mutate&&a.now===b.now&&a.preset===b.preset);

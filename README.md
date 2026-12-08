@@ -1,263 +1,114 @@
-# SmartRoom IoT
+# SmartRoom IoT v1.0 — Android release package
+
+![SmartRoom logo](mobile/assets/smartroom/icon.png)
 
 **Your room. Your control. Anywhere.**
 
-![Android](https://img.shields.io/badge/Platform-Android-3DDC84?logo=android&logoColor=white)
-![React Native](https://img.shields.io/badge/React_Native-61DAFB?logo=react&logoColor=black)
-![Expo](https://img.shields.io/badge/Expo-000020?logo=expo&logoColor=white)
-![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
-![Supabase](https://img.shields.io/badge/Supabase-3FCF8E?logo=supabase&logoColor=black)
-![ESP8266](https://img.shields.io/badge/ESP8266-IoT-E7352C?logo=espressif&logoColor=white)
-![Status](https://img.shields.io/badge/Status-In_development-orange)
+SmartRoom combines a React Native / Expo Router Android application, Supabase PostgreSQL and Edge Functions, and a WeMos ESP8266 with ultrasonic input and two relay outputs. Local gestures continue during an internet outage. The cloud supports remote control, device-reported states, activity logs, daily and one-time schedules, countdowns, and morning/bedtime presets.
 
-SmartRoom IoT is a personal smart-home automation project that combines an Android application, a cloud backend, and an ESP8266 controller. It is designed to control two room lights remotely over the internet and locally through ultrasonic hand gestures, even when internet connectivity is unavailable.
+**Status:** release candidate source package; physical hardware testing, live database verification and a signed Android build must be completed before calling it a production release. No APK or signing credentials are supplied. No monthly hosting service is added; hosted usage remains subject to Supabase and optional EAS free-plan limits.
 
-The project uses free and open-source development tools and Supabase's free tier, subject to service limits. No dedicated PHP or Node.js hosting is required.
+## What is included
 
-## Features
+- Complete 30-file `mobile/src` based on Phase 5.2, including all native pickers, Realtime lifecycle, silent resynchronization, heartbeat handling, controls, authentication, schedules, activity and theme settings.
+- Original 1024×1024 launcher icon, adaptive foreground/monochrome layers, light and dark splash assets, editable SVG logo.
+- Release config merge script, reference app/EAS JSON, updated login branding, About version label, HTTPS/publishable-key validation.
+- Full SQL migration history 001–006, existing Phase 5 Edge Function and Phase 4 firmware reference. Existing installations do not need to apply a new migration or flash the firmware.
+- Unit/mock tests, [Windows build instructions](docs/WINDOWS-APK.md), [security review](docs/SECURITY.md), [release checklist](docs/RELEASE-CHECKLIST.md).
 
-- Remote control of two independent relay outputs and collective ON/OFF control.
-- Email/password authentication with persistent mobile sessions.
-- Device connectivity monitoring and confirmed relay-output status.
-- Wave, presence, and toggle gesture modes.
-- Adjustable ultrasonic detection distance and hold duration.
-- Local wave-based control during internet outages.
-- LittleFS storage for saved sensor settings and buffered offline events.
-- Automatic reconnection, state synchronization, and duplicate-event prevention.
-- Activity history and schedule management interface.
-- Light and dark themes with Expo Router navigation.
+**This is an upgrade overlay for your existing Expo project, not a replacement package.json or lockfile.** The exact installed Expo SDK and native dependencies on your PC were not supplied. Keeping them avoids upgrading SDKs during release. The package includes reference config rather than guessing your installed version. No `node_modules`, actual `.env`, signing key, device token, or private `config.h` is included.
 
-> **Development status:** Phase 4 source has been prepared. Full device, Android, and cloud integration testing is required. Schedule execution, recurring schedules, countdown timers, and signed release APK distribution are planned for later phases. Reported relay output is not independent confirmation that a physical light is illuminated.
+## 1. Upgrade your existing project
 
-## System architecture
+1. Back up your whole project (outside its route directory), existing config and database as appropriate. Keep your current `mobile/package.json`, `package-lock.json`, `tsconfig.json`, `.env`, existing assets, and any EAS project linkage. Preserve your private firmware `config.h`.
+2. Extract this ZIP. Replace the old `mobile/src` with the supplied `mobile/src` (merge any customizations first). Do not nest `mobile/mobile` or `src/src`. Copy `mobile/assets/smartroom` into your existing `mobile/assets` and copy `mobile/scripts/prepare-release.cjs` into the existing `mobile/scripts` directory.
+3. Merge the root `.gitignore` rules into your existing repository root `.gitignore`. Check that private firmware and signing credentials are not already tracked. Do not blindly overwrite your root `.gitignore`.
+4. Open PowerShell at your existing `mobile` directory. The preparation script reads and merges `app.json` and `eas.json`, backs up prior files once to `.phase6.bak`, and adds mobile ignore rules. It does not modify package.json or the lockfile. If a dynamic `app.config.*` exists it stops without writing; merge `config/app.release.example.json` manually in that case. Preserve custom config plugins and EAS project identity.
 
-```mermaid
-flowchart TD
-    A[Android App: React Native / Expo Router] <-->|Supabase API and Auth| B[(Supabase PostgreSQL)]
-    B <-->|Server-side database access| C[Device Sync Edge Function]
-    C <-->|Authenticated HTTPS| D[WeMos ESP8266]
-    E[HC-SR04 Ultrasonic Sensor] --> D
-    D --> F[Relay 1]
-    D --> G[Relay 2]
-    D <-->|Local settings and event queue| H[LittleFS Flash Storage]
+```powershell
+node scripts/prepare-release.cjs
+npx expo install expo-splash-screen expo-system-ui expo-constants
+npx expo-doctor@latest
+npx tsc --noEmit
+npx expo config --type public
 ```
 
-Cloud commands are stored with expiration times. The ESP8266 receives valid commands, applies them, and reports its output states back to the backend. Local gestures do not require the cloud.
+Default app name: SmartRoom. Version: `1.0.0`. Android ID: `com.smartroom.iot` (chosen for this project, not checked for Play availability). Default versionCode: 1, or the existing higher value. A previous application ID is not silently overwritten: if the script reports a conflict, keep it using `$env:SMARTROOM_ANDROID_PACKAGE = 'YOUR_EXISTING_ID'` then run the script again. If deliberately changing it for a first release, set `$env:SMARTROOM_ALLOW_PACKAGE_CHANGE = '1'` as well. An app with a different package ID is a separate install. For a later release set `$env:SMARTROOM_VERSION = '1.0.1'` and `$env:SMARTROOM_VERSION_CODE = '2'` (higher than all previously distributed builds), then rerun. Existing EAS remote versioning settings are retained; if using remote versioning, check the next build number in EAS as well.
 
-## Technology stack
+If Phase 5.1 packages are missing, install them using Expo's SDK-compatible installer:
 
-| Layer | Technology |
-| --- | --- |
-| Mobile application | React Native, Expo, Expo Router, TypeScript |
-| Backend | Supabase Edge Functions (TypeScript / Deno) |
-| Database | PostgreSQL, Supabase Row Level Security |
-| Authentication | Supabase Auth, separate controller token |
-| Microcontroller | WeMos D1 R1 / ESP8266 |
-| Firmware | Arduino C++, ArduinoJson 7.x |
-| Offline storage | LittleFS |
-| Networking | Wi-Fi, HTTPS |
-
-## Hardware requirements
-
-| Component | Quantity |
-| --- | ---: |
-| WeMos ESP8266 development board | 1 |
-| HC-SR04 ultrasonic sensor | 1 |
-| Compatible two-channel relay module | 1 |
-| 5V-to-3.3V ECHO level shifting circuit | 1 |
-| Suitable low-voltage power supply and jumper wires | As needed |
-
-Reference GPIO configuration (verify against your board and existing wiring):
-
-| Signal | GPIO |
-| --- | ---: |
-| Relay 1 input | 14 |
-| Relay 2 input | 12 |
-| Ultrasonic TRIG | 5 |
-| Ultrasonic ECHO (level shifted) | 4 |
-
-**Electrical safety:** ESP8266 GPIOs are 3.3V. Do not connect a 5V ECHO signal directly. Verify relay input compatibility and test with the mains loads disconnected. Mains installation must be handled by a qualified electrician. Relay outputs are designed to initialize OFF after a restart; verify actual hardware boot behavior before connecting any load.
-
-## Gesture controls
-
-| Gesture | Action |
-| --- | --- |
-| One wave | Toggle Light 1 |
-| Two waves | Toggle Light 2 |
-| Hold for 3 seconds | Turn both lights ON if either is OFF |
-| Release and hold again | Turn both lights OFF |
-| Presence mode | Both outputs ON while an object is detected; OFF after the configured delay |
-| Toggle mode | Toggle both outputs on a close-distance detection |
-
-During an internet outage, the controller falls back to wave mode. Up to 32 offline relay-change events can be buffered, with up to eight uploaded per synchronization request. Additional events may be lost if the queue is full; local control continues. The controller reports current output states after reconnecting rather than relying on stale commands.
-
-## Project structure
-
-```text
-smartroom/
-├── mobile/
-│   ├── src/
-│   │   ├── app/
-│   │   │   ├── (auth)/
-│   │   │   ├── (tabs)/
-│   │   │   └── _layout.tsx
-│   │   ├── components/
-│   │   ├── contexts/
-│   │   └── lib/
-│   ├── assets/
-│   ├── app.json
-│   └── package.json
-├── firmware/
-│   └── SmartRoom/
-│       ├── SmartRoom.ino
-│       ├── config.h          # Local only; do not commit
-│       ├── offline_store.h
-│       └── trust_roots.h
-├── supabase/
-│   ├── functions/
-│   │   └── device-sync/
-│   │       └── index.ts
-│   ├── 001.sql
-│   ├── 002.sql
-│   ├── 003.sql
-│   └── 004.sql
-└── README.md
+```powershell
+npx expo install @react-native-community/datetimepicker @react-native-community/slider
 ```
 
-The tree shows the intended integrated Phase 4 layout. SQL files may be located elsewhere if the phase packages were extracted individually.
+Do not use `npm install expo@latest` as a routine release step. Resolve Expo Doctor/typecheck errors before building.
 
-## Getting started
+## 2. Environment configuration
 
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/greg161616/smartroom.git
-cd smartroom
-```
-
-Install Node.js, Git, Arduino IDE, and Expo Go on an Android device. Android Studio is optional for Expo Go testing but useful for emulators and local APK builds.
-
-### 2. Configure the Supabase backend
-
-1. Create a project at [Supabase](https://supabase.com/dashboard).
-2. In SQL Editor, apply `001.sql`, `002.sql`, `003.sql`, and `004.sql` in order on a new database. For an existing installation, apply only the outstanding migrations.
-3. Enable email/password authentication and copy the project URL and publishable key.
-4. Register and sign in using the Android application to initialize the room and controller records.
-
-### 3. Run the Android application
-
-```bash
-cd mobile
-npm install
-```
-
-Create `mobile/.env` with your own values:
+Keep your existing `mobile/.env`:
 
 ```dotenv
 EXPO_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
-EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
+EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=sb_publishable_REPLACE_ME
 ```
 
-If dependencies are missing, install SDK-compatible versions:
+The app requires a standard hosted Supabase HTTPS URL and modern `sb_publishable_` key. It deliberately rejects legacy JWT keys, custom domains, HTTP URLs and secret/service-role keys. If your old app used a legacy anon key, get the modern publishable key from the SAME project's Settings → API Keys. `EXPO_PUBLIC_` values are embedded in the app bundle; only public project credentials belong here. Do not put device tokens or admin credentials in them.
 
-```bash
-npx expo install @supabase/supabase-js @react-native-async-storage/async-storage react-native-url-polyfill react-native-safe-area-context react-native-screens
-```
-
-Start Expo:
-
-```bash
+```powershell
 npx expo start --clear
 ```
 
-Scan the QR code with Expo Go. Make sure the app's `package.json` uses `expo-router/entry` as its main entry point.
+Test login, existing settings and the LIVE indicator. Then stop Expo and run an Android bundle preflight:
 
-### 4. Deploy the device API
-
-From the repository root (the directory containing `supabase/`):
-
-```bash
-npx supabase login
-npx supabase functions deploy device-sync --project-ref YOUR_PROJECT_REF --no-verify-jwt
+```powershell
+npx expo export --platform android --output-dir dist-release
 ```
 
-This endpoint uses its own device-token authentication instead of user JWT verification. Do not disable JWT verification on unrelated endpoints.
+The export is a JavaScript bundle, **not an APK**. Remove `dist-release` afterward or keep it out of Git. A successful export does not prove a native build or hardware operation.
 
-Find your own controller UUID in the `devices` table, then issue a token from the Supabase SQL Editor:
+## 3. Build and install
 
-```sql
-SELECT public.smartroom_issue_device_token(
-    'YOUR_DEVICE_UUID'::uuid
-) AS device_token;
+Follow [Windows signed APK guide](docs/WINDOWS-APK.md). The free local route uses Android Studio and a private release keystore; the optional EAS route can build a signed APK in the cloud from Windows subject to quotas. Do not run `eas build --local` in native Windows (not officially supported).
+
+## 4. Existing backend and firmware
+
+No new SQL migration, Edge Function deployment or ESP8266 upload is required when Phase 5.2 is installed and working. Keep the previous 10-second controller sync and the `smartroom_live` signal table. App synchronization is event-driven; the app catches up in the foreground and does not run a permanent background WebSocket.
+
+For a completely new installation only: create a Supabase project, run 001.sql through 006.sql in sequence once, enable email authentication, deploy the provided `device-sync` function with `--no-verify-jwt` (it validates a separate device token), register a test account and issue a new private controller token. Copy `firmware/SmartRoom/config.example.h` to `config.h`, enter your own credentials, verify GPIO mapping and voltage compatibility, compile using the ESP8266 board core and ArduinoJson 7.x, and test with mains loads disconnected. Follow earlier setup and consult the security notes before any permanent installation. Never rerun 001–005 on a populated database simply to install this release.
+
+For a new Expo app only, create a default Expo Router TypeScript project on your PC with `npx create-expo-app@latest mobile`, remove its example route directory, then copy this overlay and follow section 1. Ensure `main` is `expo-router/entry`. Install the source dependencies using `npx expo install @supabase/supabase-js @react-native-async-storage/async-storage react-native-url-polyfill @expo/vector-icons react-native-safe-area-context react-native-screens expo-router expo-linking expo-constants expo-status-bar expo-splash-screen expo-system-ui @react-native-community/datetimepicker @react-native-community/slider`. The template may already include most of these. Verify your Expo SDK compatibility; this fresh-template path has not been built here.
+
+## 5. Testing
+
+Run the tests from this extracted release package root, not your mobile directory. Install TypeScript in a temporary copy of the package if needed (`npm install --no-save --package-lock=false typescript`). Use Node 22 or newer.
+
+```powershell
+node tests/test-release.cjs
+node tests/test-live.cjs
+node tests/test-mobile.cjs
+node tests/test-pickers.cjs
+node tests/test-api.cjs
 ```
 
-Issuing a replacement token invalidates the previous one. Store it privately.
+The release config and public credential tests, prior Realtime lifecycle, date/time and countdown tests, and API mock tests passed in the authoring environment. All 30 mobile TS/TSX files and the Edge Function passed syntax transpilation. The optional SQL integration tests were not run and are for a separate test database, not production. There was no full SDK type check, actual Android build, live Supabase session, or physical hardware test. See the release checklist.
 
-### 5. Configure and upload firmware
-
-In Arduino IDE, add the ESP8266 board manager URL:
+## Repository structure
 
 ```text
-https://arduino.esp8266.com/stable/package_esp8266com_index.json
+smart-room/
+├── mobile/                 # Existing Expo project + release overlay
+│   ├── src/app/             # Expo Router auth and tabs
+│   ├── src/components/
+│   ├── src/contexts/
+│   ├── src/lib/             # Supabase, Realtime, scheduling
+│   ├── assets/smartroom/
+│   └── scripts/prepare-release.cjs
+├── firmware/SmartRoom/      # Phase 4 reference + config.example.h
+├── supabase/                # 001–006; existing Phase 5 device API
+├── config/                  # Reference release config
+├── docs/
+├── tests/
+└── README.md
 ```
 
-Install the ESP8266 board package and ArduinoJson 7.x. Open `firmware/SmartRoom/SmartRoom.ino` and create or retain a local `config.h` using the Phase 4 configuration template. Set `WIFI_SSID`, `WIFI_PASSWORD`, `SYNC_URL`, `DEVICE_ID`, and `DEVICE_TOKEN` with your own values. The sync URL format is:
-
-```text
-https://YOUR_PROJECT.supabase.co/functions/v1/device-sync
-```
-
-Select the correct board, COM port, and flash layout with filesystem storage. Verify and upload the sketch, then open Serial Monitor at **115200 baud**. Keep mains loads disconnected while testing.
-
-Serial test commands:
-
-| Command | Action |
-| --- | --- |
-| `1` | Toggle Relay 1 |
-| `2` | Toggle Relay 2 |
-| `a` | Both ON |
-| `o` | Both OFF |
-| `q` | Offline queue and storage status |
-
-## Security and privacy
-
-- Never commit `.env`, private firmware `config.h`, Wi-Fi passwords, device tokens, database passwords, or service-role keys.
-- Use the Supabase publishable key in the mobile app and enforce Row Level Security on user-owned data.
-- Keep server-side credentials in the backend and use verified TLS for device communication.
-- Rotate any exposed credentials. Removing a file from Git tracking does not erase earlier commits.
-
-Recommended `.gitignore` entries:
-
-```gitignore
-node_modules/
-.expo/
-dist/
-.env
-.env.*
-!.env.example
-firmware/SmartRoom/config.h
-*.apk
-*.elf
-*.bin
-```
-
-## Roadmap
-
-| Phase | Scope | Status |
-| --- | --- | --- |
-| 1 | Database and authentication | Source available |
-| 2 | Android interface and navigation | Source available |
-| 3 | ESP8266 and secure device API | Source available |
-| 4 | Persistent offline settings and activity synchronization | Source available; testing required |
-| 5 | Scheduling, countdown timers, automation | Planned |
-| 6 | Signed APK and deployment | Planned |
-
-## Author
-
-**Greg Tomco** — Developer of SmartRoom IoT
-
-GitHub: [@greg161616](https://github.com/greg161616)
-
-## License
-
-No license is declared in this README. Refer to the repository's LICENSE file if one is provided.
+Repository: https://github.com/greg161616/smartroom . Review `git status` and `git remote -v` before committing; make sure the Git root is SmartRoom, not its parent directory or another project. Never commit signing keys or firmware credentials.

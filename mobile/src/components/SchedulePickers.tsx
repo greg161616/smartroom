@@ -11,7 +11,6 @@ type Props={date:string;time:string;showDate:boolean;disabled:boolean;onDate:(da
 // timestamp using the phone's local timezone: the scheduler always uses PHT.
 export function SchedulePickers({date,time,showDate,disabled,onDate,onTime}:Props){
  const t=useTheme();
- const today=manilaDateTime(Date.now()).slice(0,10);
  function open(mode:'date'|'time'){
   if(disabled)return;
   if(Platform.OS!=='android'){
@@ -19,6 +18,7 @@ export function SchedulePickers({date,time,showDate,disabled,onDate,onTime}:Prop
    return;
   }
   try{
+   const today=manilaDateTime(Date.now()).slice(0,10);
    const base=pickerValue(showDate?date:today,time);
    // onChange works on older Expo-pinned datetimepicker versions as well as newer ones.
    DateTimePickerAndroid.open({

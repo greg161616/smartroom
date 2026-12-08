@@ -1,12 +1,16 @@
+// SmartRoom automation verification build — 2026-11-25.
 // Custom machine authentication. Deploy with verify_jwt=false ONLY for this function.
+// GET exposes only the processor version. Device synchronization requires POST + private device token.
+const SCHEDULER_BUILD = 'smartroom-v5-20261125';
+const SCHEDULER_RPC = 'smartroom_device_sync_v5';
 // No service key is ever returned or installed on the ESP8266.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const tokenPattern = /^[0-9a-f]{64}$/;
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), {
-  status, headers: {'Content-Type':'application/json','Cache-Control':'no-store'},
+  status, headers: {'Content-Type':'application/json','Cache-Control':'no-store','X-SmartRoom-Processor':'v5'},
 });
 Deno.serve(async (req: Request) => {
-  if (req.method !== 'POST') return reply(405,{error:'POST required'});
+  if (req.method !== 'POST') return reply(405,{error:'POST required',processor:'v5',build:SCHEDULER_BUILD});
   const token = req.headers.get('x-device-token') ?? '';
   if (!tokenPattern.test(token)) return reply(401,{error:'Device authentication failed'});
   try {
@@ -37,7 +41,7 @@ Deno.serve(async (req: Request) => {
     const url = Deno.env.get('SUPABASE_URL');
     const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     if (!url || !key) return reply(503,{error:'Server configuration missing'});
-    const res = await fetch(`${url}/rest/v1/rpc/smartroom_device_sync_v4`, {
+    const res = await fetch(`${url}/rest/v1/rpc/${SCHEDULER_RPC}`, {
       method:'POST', headers:{apikey:key,Authorization:`Bearer ${key}`,'Content-Type':'application/json'},
       body:JSON.stringify({p_device:b.device_id,p_token:token,p_state1:b.state1,p_state2:b.state2,p_ack:b.ack,p_reset:b.reset,p_events:events}),
       signal:AbortSignal.timeout(5000),
@@ -46,7 +50,7 @@ Deno.serve(async (req: Request) => {
     if (!res.ok) {
       if (result?.code === '28000') return reply(401,{error:'Device authentication failed'});
       if (result?.code === '22023') return reply(400,{error:'Invalid sync'});
-      console.error('Device sync database error',res.status,result?.code); // Never log credentials/body.
+      console.error('SmartRoom processor failed', SCHEDULER_RPC, res.status, result?.code); // Never log credentials/body.
       return reply(502,{error:'Database sync failed'});
     }
     return reply(200,result);

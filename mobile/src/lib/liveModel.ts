@@ -2,6 +2,7 @@ import type {Snapshot} from './api';
 import type {Command,Device,Relay} from './types';
 export const SECTIONS=['relays','settings','commands','schedules','logs'] as const;
 export type Section=typeof SECTIONS[number];
+export type RefreshSection=Section|'room';
 export type LiveSignal={device_id:string;device_name:string;last_seen:string|null;revision:number;relays_rev:number;settings_rev:number;commands_rev:number;schedules_rev:number;logs_rev:number};
 export const HEARTBEAT_MS=25000;
 export function parseSignal(value:unknown):LiveSignal {
@@ -54,6 +55,14 @@ export function mergeSnapshot(old:Snapshot|null,patch:Partial<Snapshot>):Snapsho
 export function commandText(command:Command|undefined,now:number){
  if(!command)return '';
  return `Request ${command.desired_state?'ON':'OFF'} · ${command.status==='pending'&&Date.parse(command.expires_at)<=now?'expired (local estimate)':command.status}`;
+}
+export function commandExpiryCutoff(commands:readonly Command[]|undefined,now:number){
+ let cutoff=-Infinity;
+ for(const command of commands??[]){
+  const expiry=Date.parse(command.expires_at);
+  if(command.status==='pending'&&expiry<=now&&expiry>cutoff)cutoff=expiry;
+ }
+ return cutoff;
 }
 // No clock polling: a timeout is needed only at a visible deadline.
 export function nextDeadline(snapshot:Snapshot|null,now:number):number|null{

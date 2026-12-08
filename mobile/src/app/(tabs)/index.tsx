@@ -9,7 +9,7 @@ import {MotionButton, useTheme} from '../../components/ui';
 import {Screen} from '../../components/Screen';
 import {LampSwitch, RelayCard} from '../../components/RelayCard';
 import {displayTime12, kindName, manilaDateTime} from '../../lib/automation';
-import {commandText} from '../../lib/liveModel';
+import {commandExpiryCutoff, commandText} from '../../lib/liveModel';
 
 const presets = [
   {id: 'bedtime', title: 'Bedtime', detail: 'All lights off', icon: 'moon-outline'},
@@ -26,18 +26,29 @@ function openPreset(preset: (typeof presets)[number]['id']) {
 export default function Home() {
   const t = useTheme();
   const {isDark, theme} = useAuth();
-  const {data, online, disabled, loading, busy, load, control, now, cloudReady} = useDevice();
-  const lights = data?.relays.map(relay => {
-    const latest = data.commands.find(command => command.relay_id === relay.id);
-    const pending = latest?.status === 'pending' && Date.parse(latest.expires_at) > now;
+  const room = useDevice(s => s.data?.room.name ?? 'My Room');
+  const deviceName = useDevice(s => s.data?.device.name);
+  const relays = useDevice(s => s.data?.relays);
+  const commands = useDevice(s => s.data?.commands);
+  const gestureEnabled = useDevice(s => s.data?.settings.gesture_enabled);
+  const gestureMode = useDevice(s => s.data?.settings.mode);
+  const online = useDevice(s => s.online);
+  const cloudReady = useDevice(s => s.cloudReady);
+  const disabled = useDevice(s => s.disabled);
+  const refreshDisabled = useDevice(s => s.loading || s.busy);
+  const load = useDevice(s => s.load);
+  const control = useDevice(s => s.control);
+  const expiryCutoff = useDevice(s => commandExpiryCutoff(s.data?.commands, s.now));
+  const next = useDevice(s => s.data?.schedules
+    .filter(schedule => schedule.enabled && Date.parse(schedule.run_at) > s.now)
+    .sort((a, b) => Date.parse(a.run_at) - Date.parse(b.run_at))[0]);
+  const lights = relays?.map(relay => {
+    const latest = commands?.find(command => command.relay_id === relay.id);
+    const pending = latest?.status === 'pending' && Date.parse(latest.expires_at) > expiryCutoff;
     const isOn = pending ? latest.desired_state : relay.actual_state === true;
     return {relay, pending, isOn, latest};
   }) ?? [];
   const anyLightOn = lights.some(({isOn}) => isOn);
-  const next = data?.schedules
-    .filter(schedule => schedule.enabled && Date.parse(schedule.run_at) > now)
-    .sort((a, b) => Date.parse(a.run_at) - Date.parse(b.run_at))[0];
-  const room = data?.room.name ?? 'My Room';
   const status = !cloudReady ? 'Unknown' : online ? 'Online' : 'Offline';
   const card = {backgroundColor: t.card};
   const title = [home.title, {color: t.text}];
@@ -60,18 +71,18 @@ export default function Home() {
         </MotionButton>
       </View>
     }>
-      {data ? (
+      {deviceName !== undefined ? (
         <Animated.View entering={entrance} style={home.dashboard}>
           <MotionButton
             accessibilityLabel={`Refresh room controller, status ${status.toLowerCase()}`}
-            disabled={loading || busy}
+            disabled={refreshDisabled}
             onPress={() => void load()}
             style={[home.row, card]}
           >
             <Ionicons name="hardware-chip-outline" color={t.accent} size={21}/>
             <View style={home.grow}>
               <Text style={title}>Room Controller</Text>
-              <Text style={detail}>{data.device.name}</Text>
+              <Text style={detail}>{deviceName}</Text>
             </View>
             <Animated.View key={status} entering={statusEntrance} style={[home.badge, {backgroundColor: online ? (isDark ? '#123530' : '#DCFCE7') : t.soft}]}>
               <Text style={[home.badgeText, {color: online ? t.good : t.warn}]}>{status}</Text>
@@ -81,7 +92,7 @@ export default function Home() {
           <View style={home.grid}>
             {lights.map(({relay, isOn, pending, latest}) => (
               <RelayCard key={relay.id} relay={relay} isOn={isOn} pending={pending} online={online}
-                disabled={disabled} command={commandText(latest, now)} control={control}/>
+                disabled={disabled} command={commandText(latest, expiryCutoff)} control={control}/>
             ))}
           </View>
 
@@ -109,7 +120,7 @@ export default function Home() {
               <MotionButton onPress={() => router.push('/settings')} style={[home.tile, card]}>
                 <Ionicons name="hand-left-outline" color={t.good} size={19}/>
                 <Text style={title}>Gestures</Text>
-                <Text style={[detail, home.capitalize]}>{data.settings.gesture_enabled ? `${data.settings.mode} mode` : 'Disabled'}</Text>
+                <Text style={[detail, home.capitalize]}>{gestureEnabled ? `${gestureMode} mode` : 'Disabled'}</Text>
               </MotionButton>
             </View>
           </View>
@@ -127,7 +138,7 @@ export default function Home() {
             <Ionicons name="shield-checkmark-outline" color={t.good} size={19}/>
             <View style={home.grow}>
               <Text style={title}>Offline protection</Text>
-              <Text style={detail}>{data.settings.gesture_enabled ? 'Local gestures available' : 'Local gestures are disabled'}</Text>
+              <Text style={detail}>{gestureEnabled ? 'Local gestures available' : 'Local gestures are disabled'}</Text>
             </View>
           </View>
         </Animated.View>

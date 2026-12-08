@@ -1,0 +1,23 @@
+{
+  "build": {
+    "smartroom-apk": {
+      "distribution": "internal",
+      "developmentClient": false,
+      "environment": "production",
+      "android": {
+        "buildType": "apk"
+      }
+    },
+    "smartroom-play": {
+      "distribution": "store",
+      "developmentClient": false,
+      "environment": "production",
+      "android": {
+        "buildType": "app-bundle"
+      }
+    }
+  },
+  "cli": {
+    "appVersionSource": "local"
+  }
+}

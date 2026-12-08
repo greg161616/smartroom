@@ -1,5 +1,5 @@
 import type {Snapshot} from './api';
-import {SECTIONS,changedSections,mergeDevice,mergeSnapshot,parseSignal,type Section,type LiveSignal} from './liveModel';
+import {SECTIONS,changedSections,mergeDevice,mergeSnapshot,parseSignal,type RefreshSection,type LiveSignal} from './liveModel';
 export type Connection='connecting'|'live'|'reconnecting'|'paused';
 export type LiveState={connection:Connection;error:string;loading:boolean};
 type Identity={roomId:string;deviceId:string};
@@ -7,7 +7,7 @@ type Dependencies={
  discover:()=>Promise<Identity>;
  fetchLive:(id:string)=>Promise<LiveSignal>;
  fetchRoom:(room:string,device:string)=>Promise<Snapshot>;
- fetchParts:(snapshot:Snapshot,sections:Section[])=>Promise<Partial<Snapshot>>;
+ fetchParts:(snapshot:Snapshot,sections:RefreshSection[])=>Promise<Partial<Snapshot>>;
  subscribe:(id:string,onSignal:(value:unknown)=>void,onStatus:(status:string)=>void)=>()=>void;
  onSnapshot:(snapshot:Snapshot|null,heartbeatOnly:boolean)=>void;
  onState:(state:LiveState)=>void;
@@ -24,7 +24,7 @@ export function createLiveSync(deps:Dependencies,timing:Partial<typeof DEFAULT_T
  let identity:Identity|null=null,snapshot:Snapshot|null=null,latest:LiveSignal|null=null;
  let close:(()=>void)|null=null;
  let retry:ReturnType<typeof setTimeout>|null=null,flush:ReturnType<typeof setTimeout>|null=null,joinTimer:ReturnType<typeof setTimeout>|null=null;
- let full=false,dirty=new Set<Section>();
+ let full=false,dirty=new Set<RefreshSection>();
  const valid=(g:number)=>active&&!disposed&&g===epoch;
  function update(patch:Partial<LiveState>){
   const next={...state,...patch};
@@ -48,11 +48,11 @@ export function createLiveSync(deps:Dependencies,timing:Partial<typeof DEFAULT_T
   const delay=Math.min(config.retryMax,config.retryMin*2**Math.min(failures++,10));
   retry=setTimeout(()=>{retry=null;void boot(epoch);},delay);
  }
- function queue(sections:readonly Section[]=[],all=false,immediate=false){
+ function queue(sections:readonly RefreshSection[]=[],all=false,immediate=false){
   if(!active||!joined||disposed)return;
   if(all)full=true;
   sections.forEach(s=>dirty.add(s));
-  if(running)return;
+  if(running||(!full&&!dirty.size))return;
   if(flush!==null){if(!immediate)return;clearTimeout(flush);flush=null;}
   const g=epoch;
   flush=setTimeout(()=>{flush=null;void drain(g);},immediate?0:config.debounce);
@@ -77,10 +77,10 @@ export function createLiveSync(deps:Dependencies,timing:Partial<typeof DEFAULT_T
     observe(baseline,true);
     const next=await deps.fetchRoom(roomId,deviceId);if(!valid(g))return;
     if(latest)next.device=mergeDevice(next.device,latest);
-    publish(next);failures=0;update({connection:'live',error:'',loading:false});
+    publish(next);failures=0;update({connection:'live',error:'',loading:state.loading&&full});
    }else{
     const patch=await deps.fetchParts(snapshot!,sections);if(!valid(g))return;
-    publish(patch);update({error:'',loading:false});
+    publish(patch);
    }
   }catch(e){fail(g,e);}
   finally{if(valid(g)){running=false;if(full||dirty.size)queue([],false,true);}}
@@ -123,7 +123,7 @@ export function createLiveSync(deps:Dependencies,timing:Partial<typeof DEFAULT_T
  }
  return {
   start,pause,manual,
-  invalidate:(sections:readonly Section[]=SECTIONS)=>queue(sections,false,true),
+  invalidate:(sections:readonly RefreshSection[]=SECTIONS)=>queue(sections,false,true),
   canWrite:()=>active&&joined&&state.connection==='live'&&!state.error&&!!snapshot,
   dispose(){disposed=true;active=false;resetTransport();},
  };

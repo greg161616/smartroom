@@ -9,7 +9,7 @@ import {saveRoomNames, type Snapshot} from '../../lib/api';
 import {Gesture} from '../../components/Gesture';
 
 function NameEditor({data, disabled, onSave}: {
-  data: Snapshot;
+  data: Pick<Snapshot, 'room' | 'relays'>;
   disabled: boolean;
   onSave: (roomName: string | null, lightNames: Record<string, string>) => void;
 }) {
@@ -50,24 +50,31 @@ function NameEditor({data, disabled, onSave}: {
 
 export default function Settings() {
   const t = useTheme();
-  const {data, busy, cloudReady, loading, load, mutate} = useDevice();
+  const room = useDevice(s => s.data?.room);
+  const relays = useDevice(s => s.data?.relays);
+  const settings = useDevice(s => s.data?.settings);
+  const deviceId = useDevice(s => s.data?.device.id);
+  const unavailable = useDevice(s => s.busy || !s.cloudReady);
+  const loading = useDevice(s => s.loading);
+  const mutate = useDevice(s => s.mutate);
   const {session, isDark, theme} = useAuth();
-  const unavailable = busy || !cloudReady;
 
   return (
     <Screen title="Settings">
-      {data ? (
+      {room && relays && settings ? (
         <>
           <NameEditor
-            key={JSON.stringify([data.room, data.relays.map(({id, name}) => [id, name])])}
-            data={data}
+            key={JSON.stringify([room, relays.map(({id, name}) => [id, name])])}
+            data={{room, relays}}
             disabled={unavailable || loading}
-            onSave={(roomName, lightNames) => void mutate(async () => {
-              await saveRoomNames(data.room.id, roomName, lightNames);
-              await load();
-            }, [])}
+            onSave={(roomName, lightNames) => {
+              const sections: ('room' | 'relays')[] = [];
+              if (roomName !== null) sections.push('room');
+              if (Object.keys(lightNames).length) sections.push('relays');
+              void mutate(() => saveRoomNames(room.id, roomName, lightNames), sections);
+            }}
           />
-          <Gesture settings={data.settings} busy={unavailable} mutate={mutate}/>
+          <Gesture settings={settings} busy={unavailable} mutate={mutate}/>
         </>
       ) : null}
       <Card>
@@ -83,7 +90,7 @@ export default function Settings() {
         <Txt>Account</Txt>
         <Txt muted>{session?.user.email ?? ''}</Txt>
         <Txt muted>Controller ID (for future firmware setup)</Txt>
-        <Text selectable style={{color: t.muted}}>{data?.device.id ?? 'Unavailable'}</Text>
+        <Text selectable style={{color: t.muted}}>{deviceId ?? 'Unavailable'}</Text>
         <Button label="Sign out" secondary onPress={() => void supabase.auth.signOut().then(({error}) => {
           if (error) Alert.alert('Sign out', error.message);
         })}/>

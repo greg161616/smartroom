@@ -1,0 +1,26 @@
+{
+  "expo": {
+    "name": "SmartRoom",
+    "slug": "smartroom-iot",
+    "version": "1.0.0",
+    "scheme": "smartroom",
+    "orientation": "portrait",
+    "userInterfaceStyle": "automatic",
+    "icon": "./assets/smartroom/icon.png",
+    "android": {
+      "package": "com.smartroom.iot",
+      "versionCode": 1,
+      "allowBackup": false,
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/smartroom/adaptive-foreground.png",
+        "backgroundColor": "#0B1220",
+        "monochromeImage": "./assets/smartroom/adaptive-monochrome.png"
+      }
+    },
+    "plugins": ["expo-router", ["expo-splash-screen", {
+      "image": "./assets/smartroom/splash-light.png", "imageWidth": 180,
+      "resizeMode": "contain", "backgroundColor": "#F1F5F9",
+      "dark": {"image": "./assets/smartroom/splash-dark.png", "backgroundColor": "#0B1220"}
+    }]]
+  }
+}

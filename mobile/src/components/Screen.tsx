@@ -26,7 +26,13 @@ const local=StyleSheet.create({
 });
 
 export function Screen({title,header,children}:{title:string;header?:React.ReactNode;children:React.ReactNode}){
- const t=useTheme();const {data,error,loading,busy,load,connection}=useDevice();
+ const t=useTheme();
+ const hasData=useDevice(s=>s.data!==null);
+ const error=useDevice(s=>s.error);
+ const loading=useDevice(s=>s.loading);
+ const busy=useDevice(s=>s.busy);
+ const load=useDevice(s=>s.load);
+ const connection=useDevice(s=>s.connection);
  return <SafeAreaView edges={['top','left','right']} style={{flex:1,backgroundColor:t.bg}}>
   {header??<View style={[styles.header,{borderColor:t.line}]}>
    <View style={{flex:1,gap:4}}><Txt muted>SMARTROOM · {connection==='live'?'LIVE':connection==='paused'?'PAUSED':'SYNCING'}</Txt><Txt big>{title}</Txt></View>
@@ -34,8 +40,8 @@ export function Screen({title,header,children}:{title:string;header?:React.React
   </View>}
   <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled" refreshControl={<RefreshControl refreshing={loading} onRefresh={()=>void load()} tintColor={t.accent}/>}>
    {error?<Card><Txt color={t.bad}>{error}</Txt><Txt muted>Last reported data may be outdated. Reconnecting automatically; cloud controls are temporarily disabled.</Txt><Button label="Retry now" secondary onPress={()=>void load()}/></Card>:null}
-   {data&&connection!=='live'&&!error?<Txt muted>Restoring live connection and checking missed changes…</Txt>:null}
-   {!data?<Txt muted>{loading?'Connecting to your room…':'Room unavailable. Pull down to refresh.'}</Txt>:null}
+   {hasData&&connection!=='live'&&!error?<Txt muted>Restoring live connection and checking missed changes…</Txt>:null}
+   {!hasData?<Txt muted>{loading?'Connecting to your room…':'Room unavailable. Pull down to refresh.'}</Txt>:null}
    {children}
   </ScrollView>
  </SafeAreaView>;
