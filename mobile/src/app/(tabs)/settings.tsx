@@ -1,8 +1,12 @@
 import React, {useState} from 'react';
-import {Alert, Switch, Text, View} from 'react-native';
+import {Alert, Pressable, Switch, Text, View} from 'react-native';
 import {useDevice} from '../../contexts/DeviceContext';
 import {useAuth} from '../../contexts/AppContext';
-import {useTheme, Txt, Card, Button, Field, styles} from '../../components/ui';
+import * as ImagePicker from 'expo-image-picker';
+import {File,Paths} from 'expo-file-system';
+import Slider from '@react-native-community/slider';
+import {backgroundPresets, hueToHex, type BackgroundPreset} from '../../lib/theme';
+import {useTheme, Txt, Card, Button, Field, styles, err} from '../../components/ui';
 import {Screen} from '../../components/Screen';
 import {supabase} from '../../lib/supabase';
 import {saveRoomNames, type Snapshot} from '../../lib/api';
@@ -57,7 +61,41 @@ export default function Settings() {
   const unavailable = useDevice(s => s.busy || !s.cloudReady);
   const loading = useDevice(s => s.loading);
   const mutate = useDevice(s => s.mutate);
-  const {session, isDark, theme} = useAuth();
+  const {session, isDark, theme, background, setBackground, clockMode, clockModeReady, setClockMode} = useAuth();
+  const activeThemePreset = background?.themePreset;
+  const activeHue = background?.kind === 'hue' ? background.hue : 210;
+
+  function setCardTheme(preset?: BackgroundPreset) {
+    if (!background || background.kind === 'default') {
+      setBackground(preset ? {kind: 'default', themePreset: preset} : null);
+      return;
+    }
+    if (background.kind === 'preset') {
+      setBackground({kind: 'preset', preset: background.preset, ...(preset ? {themePreset: preset} : {})});
+      return;
+    }
+    if (background.kind === 'hue') {
+      setBackground({kind: 'hue', hue: background.hue, ...(preset ? {themePreset: preset} : {})});
+      return;
+    }
+    setBackground({kind: 'image', uri: background.uri, ...(preset ? {themePreset: preset} : {})});
+  }
+
+  function clearBackgroundToDefault() {
+    setBackground(activeThemePreset ? {kind: 'default', themePreset: activeThemePreset} : null);
+  }
+
+  async function chooseBackgroundImage(){
+    try{
+      const result=await ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],allowsEditing:false,quality:0.9});
+      if(!result.canceled&&result.assets[0]){
+        const source=new File(result.assets[0].uri);
+        const destination=new File(Paths.document,`smartroom-background-${Date.now()}${source.extension||'.jpg'}`);
+        await source.copy(destination);
+        setBackground({kind:'image',uri:destination.uri,...(activeThemePreset?{themePreset:activeThemePreset}:{})});
+      }
+    }catch(error){Alert.alert('Background image',err(error));}
+  }
 
   return (
     <Screen title="Settings">
@@ -78,13 +116,99 @@ export default function Settings() {
         </>
       ) : null}
       <Card>
+        <Txt>Clock display</Txt>
+        <Txt muted>Choose how the time appears on the home screen. Saved on this phone.</Txt>
+        <View style={styles.row}>
+          <View style={{flex: 1}}><Button label="Digital" secondary={clockMode !== 'digital'} disabled={!clockModeReady} onPress={() => setClockMode('digital')}/></View>
+          <View style={{flex: 1}}><Button label="Analog" secondary={clockMode !== 'analog'} disabled={!clockModeReady} onPress={() => setClockMode('analog')}/></View>
+        </View>
+      </Card>
+      <Card>
         <View style={styles.row}>
           <View style={{flex: 1}}>
             <Txt>Dark appearance</Txt>
             <Txt muted>Saved on this phone</Txt>
           </View>
-          <Switch value={isDark} onValueChange={theme}/>
+          <Switch
+            value={isDark}
+            onValueChange={theme}
+            trackColor={{false: t.soft, true: t.accent === '#FFFFFF' ? '#52525B' : t.accent}}
+            thumbColor="#FFFFFF"
+            ios_backgroundColor={t.soft}
+          />
         </View>
+      </Card>
+      <Card>
+        <Txt>Card theme</Txt>
+        <Txt muted>Choose the card and button color theme. Stays active even when you change the background.</Txt>
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:10}}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{selected: !activeThemePreset}}
+            accessibilityLabel="Default black and white card theme"
+            onPress={() => setCardTheme(undefined)}
+            style={{alignItems:'center',gap:5,padding:7,borderWidth:1,borderRadius:12,borderColor:!activeThemePreset?t.accent:t.line}}
+          >
+            <View style={{width:34,height:34,borderRadius:17,backgroundColor:isDark?'#18181B':'#F4F4F5',borderWidth:1,borderColor:t.line}}/>
+            <Txt muted>Default</Txt>
+          </Pressable>
+          {backgroundPresets.map(preset=>{
+            const selected=activeThemePreset===preset.id;
+            return <Pressable key={preset.id} accessibilityRole="button" accessibilityState={{selected}}
+              accessibilityLabel={`${preset.name} card theme`} onPress={()=>setCardTheme(preset.id)}
+              style={{alignItems:'center',gap:5,padding:7,borderWidth:1,borderRadius:12,borderColor:selected?t.accent:t.line}}>
+              <View style={{width:34,height:34,borderRadius:17,backgroundColor:isDark?preset.dark:preset.light,borderWidth:1,borderColor:t.line}}/>
+              <Txt muted>{preset.name}</Txt>
+            </Pressable>;
+          })}
+        </View>
+      </Card>
+      <Card>
+        <Txt>Background</Txt>
+        <Txt muted>Pick a color hue or choose a photo. Your card theme color stays the same.</Txt>
+        <View style={{flexDirection:'row',flexWrap:'wrap',gap:10}}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{selected: !background || background.kind==='default'}}
+            accessibilityLabel="Default background"
+            onPress={clearBackgroundToDefault}
+            style={{alignItems:'center',gap:5,padding:7,borderWidth:1,borderRadius:12,borderColor:(!background||background.kind==='default')?t.accent:t.line}}
+          >
+            <View style={{width:34,height:34,borderRadius:17,backgroundColor:isDark?'#000000':'#FFFFFF',borderWidth:1,borderColor:t.line}}/>
+            <Txt muted>Default</Txt>
+          </Pressable>
+          {backgroundPresets.map(preset=>{
+            const selected=background?.kind==='preset'&&background.preset===preset.id;
+            return <Pressable key={preset.id} accessibilityRole="button" accessibilityState={{selected}}
+              accessibilityLabel={`${preset.name} background color`}
+              onPress={()=>setBackground({kind:'preset',preset:preset.id,...(activeThemePreset?{themePreset:activeThemePreset}:{})})}
+              style={{alignItems:'center',gap:5,padding:7,borderWidth:1,borderRadius:12,borderColor:selected?t.accent:t.line}}>
+              <View style={{width:34,height:34,borderRadius:17,backgroundColor:isDark?preset.dark:preset.light,borderWidth:1,borderColor:t.line}}/>
+              <Txt muted>{preset.name}</Txt>
+            </Pressable>;
+          })}
+        </View>
+        <View style={{gap:6}}>
+          <View style={styles.row}>
+            <Txt muted>Color hue</Txt>
+            <View style={{width:20,height:20,borderRadius:10,backgroundColor:hueToHex(activeHue,isDark),borderWidth:1,borderColor:t.line}}/>
+          </View>
+          <Slider
+            minimumValue={0}
+            maximumValue={359}
+            step={1}
+            value={activeHue}
+            minimumTrackTintColor={hueToHex(activeHue,isDark)}
+            maximumTrackTintColor={t.soft}
+            thumbTintColor={t.accent}
+            onValueChange={hue=>setBackground({kind:'hue',hue,...(activeThemePreset?{themePreset:activeThemePreset}:{})})}
+          />
+        </View>
+        <View style={styles.row}>
+          <View style={{flex:1}}><Button label="Choose photo" secondary onPress={()=>void chooseBackgroundImage()}/></View>
+          <View style={{flex:1}}><Button label="Use default" secondary onPress={clearBackgroundToDefault}/></View>
+        </View>
+        {background?.kind==='image'?<Txt muted>Photo background selected</Txt>:null}
       </Card>
       <Card>
         <Txt>Account</Txt>

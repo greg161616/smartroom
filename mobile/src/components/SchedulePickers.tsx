@@ -52,4 +52,4 @@ export function SchedulePickers({date,time,showDate,disabled,onDate,onTime}:Prop
   <Txt muted>Philippine Standard Time (UTC+8)</Txt>
  </View>;
 }
-const local=StyleSheet.create({field:{flexDirection:'row',alignItems:'center',gap:12,borderWidth:1,borderRadius:14,padding:14,minHeight:76}});
+const local=StyleSheet.create({field:{flexDirection:'row',alignItems:'center',gap:12,borderWidth:1,borderRadius:18,padding:14,minHeight:76}});

@@ -12,7 +12,15 @@ export async function saveRoomNames(roomId:string,roomName:string|null,lightName
 const readRoom=async(id:string)=>unwrap(await supabase.from('rooms').select('id,name').eq('id',id).single()) as Room;
 const readRelays=async(id:string)=>unwrap(await supabase.from('relays').select('*').eq('device_id',id).order('channel')) as Relay[];
 const readSettings=async(id:string)=>unwrap(await supabase.from('device_settings').select('*').eq('device_id',id).single()) as Settings;
-const readLogs=async(id:string)=>unwrap(await supabase.from('activity_logs').select('*').eq('device_id',id).order('created_at',{ascending:false}).limit(100)) as Log[];
+const readLogs=async(id:string)=>unwrap(await supabase.from('activity_logs').select('*').eq('device_id',id).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(100)) as Log[];
+export async function fetchOlderDeviceLogs(id:string,before:Pick<Log,'created_at'|'id'>,limit=100):Promise<Log[]>{
+ const cursor=`created_at.lt.${before.created_at},and(created_at.eq.${before.created_at},id.lt.${before.id})`;
+ return unwrap(await supabase.from('activity_logs').select('*').eq('device_id',id).or(cursor).order('created_at',{ascending:false}).order('id',{ascending:false}).limit(limit)) as Log[];
+}
+export type ClearActivityResult={logs_deleted:number;commands_deleted:number};
+export async function clearActivityHistory(id:string):Promise<ClearActivityResult>{
+ return unwrap(await supabase.rpc('smartroom_clear_activity',{p_device:id})) as ClearActivityResult;
+}
 const readCommands=async(ids:string[])=>ids.length?unwrap(await supabase.from('device_commands').select('*').in('relay_id',ids).order('created_at',{ascending:false}).limit(100)) as Command[]:[];
 const readSchedules=async(ids:string[])=>ids.length?unwrap(await supabase.from('schedules').select('*,last_command:device_commands!smartroom_schedule_last_command_fk(status,expires_at)').in('relay_id',ids).order('enabled',{ascending:false}).order('run_at',{ascending:false}).limit(200)) as Schedule[]:[];
 export async function fetchRoom(roomId:string,deviceId:string):Promise<Snapshot>{

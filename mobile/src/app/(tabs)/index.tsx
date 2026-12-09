@@ -5,11 +5,12 @@ import {router} from 'expo-router';
 import {Ionicons} from '@expo/vector-icons';
 import {useAuth} from '../../contexts/AppContext';
 import {useDevice} from '../../contexts/DeviceContext';
-import {MotionButton, useTheme} from '../../components/ui';
+import {MotionButton, cardShadowStyle, cardSurfaceStyle, useTheme} from '../../components/ui';
 import {Screen} from '../../components/Screen';
-import {LampSwitch, RelayCard} from '../../components/RelayCard';
+import {Clock} from '../../components/Clock';
+import {AllRelaysToggle, RelayCard} from '../../components/RelayCard';
 import {displayTime12, kindName, manilaDateTime} from '../../lib/automation';
-import {commandExpiryCutoff, commandText} from '../../lib/liveModel';
+import {commandExpiryCutoff} from '../../lib/liveModel';
 
 const presets = [
   {id: 'bedtime', title: 'Bedtime', detail: 'All lights off', icon: 'moon-outline'},
@@ -35,8 +36,6 @@ export default function Home() {
   const online = useDevice(s => s.online);
   const cloudReady = useDevice(s => s.cloudReady);
   const disabled = useDevice(s => s.disabled);
-  const refreshDisabled = useDevice(s => s.loading || s.busy);
-  const load = useDevice(s => s.load);
   const control = useDevice(s => s.control);
   const expiryCutoff = useDevice(s => commandExpiryCutoff(s.data?.commands, s.now));
   const next = useDevice(s => s.data?.schedules
@@ -48,12 +47,10 @@ export default function Home() {
     const isOn = pending ? latest.desired_state : relay.actual_state === true;
     return {relay, pending, isOn, latest};
   }) ?? [];
-  const anyLightOn = lights.some(({isOn}) => isOn);
   const status = !cloudReady ? 'Unknown' : online ? 'Online' : 'Offline';
-  const card = {backgroundColor: t.card};
+  const card = {...cardSurfaceStyle(t),...cardShadowStyle(t)};
   const title = [home.title, {color: t.text}];
   const detail = [home.detail, {color: t.muted}];
-  const groupDisabled = disabled || lights.length === 0;
 
   return (
     <Screen title={room} header={
@@ -73,38 +70,34 @@ export default function Home() {
     }>
       {deviceName !== undefined ? (
         <Animated.View entering={entrance} style={home.dashboard}>
-          <MotionButton
-            accessibilityLabel={`Refresh room controller, status ${status.toLowerCase()}`}
-            disabled={refreshDisabled}
-            onPress={() => void load()}
-            style={[home.row, card]}
-          >
+          <Clock/>
+          <View style={[home.row, card]}>
             <Ionicons name="hardware-chip-outline" color={t.accent} size={21}/>
             <View style={home.grow}>
               <Text style={title}>Room Controller</Text>
               <Text style={detail}>{deviceName}</Text>
             </View>
-            <Animated.View key={status} entering={statusEntrance} style={[home.badge, {backgroundColor: online ? (isDark ? '#123530' : '#DCFCE7') : t.soft}]}>
+            <Animated.View key={status} entering={statusEntrance} style={[home.badge, {backgroundColor: t.soft}]}>
               <Text style={[home.badgeText, {color: online ? t.good : t.warn}]}>{status}</Text>
             </Animated.View>
-          </MotionButton>
-
-          <View style={home.grid}>
-            {lights.map(({relay, isOn, pending, latest}) => (
-              <RelayCard key={relay.id} relay={relay} isOn={isOn} pending={pending} online={online}
-                disabled={disabled} command={commandText(latest, expiryCutoff)} control={control}/>
-            ))}
           </View>
 
-          <MotionButton
-            disabled={groupDisabled}
-            onPress={() => control(0, !anyLightOn)}
-            style={[home.row, card, groupDisabled && home.disabled]}
-          >
-            <Ionicons name="power-outline" color={t.accent} size={19}/>
-            <Text style={[title, home.grow]}>{anyLightOn ? 'Turn all off' : 'Turn all on'}</Text>
-            <LampSwitch on={anyLightOn}/>
-          </MotionButton>
+          <View style={home.relayRow}>
+            <View style={home.relayList}>
+              {lights.map(({relay, isOn, pending}) => (
+                <RelayCard key={relay.id} relay={relay} isOn={isOn} pending={pending} online={online}
+                  disabled={disabled} control={control}/>
+              ))}
+            </View>
+            {lights.length > 0 ? (
+              <AllRelaysToggle
+                allOn={lights.every(light => light.isOn)}
+                pending={lights.some(light => light.pending)}
+                disabled={disabled}
+                onToggle={state => control(0, state)}
+              />
+            ) : null}
+          </View>
 
           <View style={home.section}>
             <Text accessibilityRole="header" style={[home.heading, {color: t.muted}]}>QUICK AUTOMATIONS</Text>
@@ -112,7 +105,7 @@ export default function Home() {
               {presets.map(preset => (
                 <MotionButton key={preset.id} onPress={() => openPreset(preset.id)} style={[home.tile, card]}>
                   <Ionicons name={preset.icon} size={19}
-                    color={preset.id === 'morning' ? (isDark ? '#FACC15' : '#854D0E') : preset.id === 'bedtime' && isDark ? '#C4B5FD' : t.accent}/>
+                    color={preset.id === 'morning' ? t.warn : t.accent}/>
                   <Text style={title}>{preset.title}</Text>
                   <Text style={detail}>{preset.detail}</Text>
                 </MotionButton>
@@ -154,6 +147,8 @@ const home = StyleSheet.create({
   dashboard: {gap: 10, width: '100%', maxWidth: 564, alignSelf: 'center'},
   row: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 54, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 16},
   grid: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+  relayRow: {flexDirection: 'row', alignItems: 'stretch', gap: 8},
+  relayList: {flex: 1, gap: 8},
   tile: {flexBasis: '46%', flexGrow: 1, minHeight: 80, padding: 12, gap: 5, borderRadius: 14},
   badge: {paddingHorizontal: 8, paddingVertical: 4, borderRadius: 20},
   badgeText: {fontSize: 11, fontWeight: '700'},

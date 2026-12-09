@@ -12,7 +12,7 @@ export function CountdownPicker({value,onChange,disabled}:Props){
  const full=extended||value>120;
  const max=full?1440:120;
  const change=(v:number)=>onChange(clampMinutes(v));
- return <View style={[local.panel,{backgroundColor:t.soft,borderColor:t.line}]}>
+ return <View style={local.panel}>
   <View style={{alignItems:'center',gap:5}}>
    <Ionicons name="timer-outline" color={t.accent} size={28}/>
    <Txt big color={t.accent}>{durationText(value)}</Txt>
@@ -33,4 +33,4 @@ export function CountdownPicker({value,onChange,disabled}:Props){
   <Txt muted>The countdown starts when saved to Supabase.</Txt>
  </View>;
 }
-const local=StyleSheet.create({panel:{padding:12,gap:10,borderRadius:14,borderWidth:1}});
+const local=StyleSheet.create({panel:{gap:10}});

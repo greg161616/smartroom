@@ -64,7 +64,7 @@ function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'rel
    <Txt muted>ACTION</Txt>
    <View style={styles.row}><View style={{flex:1}}><Button label="Turn on" secondary={!state} disabled={busy} onPress={()=>{setState(true);if(selection==='bedtime')setSelection('custom');}}/></View><View style={{flex:1}}><Button label="Turn off" secondary={state} disabled={busy} onPress={()=>{setState(false);if(selection==='morning')setSelection('custom');}}/></View></View>
    {kind==='countdown'?<CountdownPicker value={minutes} onChange={setMinutes} disabled={busy}/>:<SchedulePickers date={date} time={selectedTime} showDate={kind==='once'} disabled={busy} onDate={d=>setWhen(old=>`${d} ${old.slice(11)}`)} onTime={v=>{if(kind==='once')setWhen(old=>`${old.slice(0,10)} ${v}`);else setTime(v);}}/>}
-   <View style={[local.summary,{backgroundColor:t.soft,borderColor:t.line}]}>
+   <View style={local.summary}>
     <Txt muted>PREVIEW</Txt>
     <View style={styles.row}><Ionicons name={state?'bulb-outline':'moon-outline'} color={t.accent} size={24}/><View style={{flex:1,gap:3}}><Txt>{channel===0?'Both lights':data.relays.find(r=>r.channel===channel)?.name??'Light'} · Turn {state?'ON':'OFF'}</Txt><Txt muted>{kind==='countdown'?`After ${durationText(minutes)}`:kind==='daily'?`Every day at ${displayTime12(time)} PHT`:`${displayDate(date)} at ${displayTime12(onceTime)} PHT`}</Txt></View></View>
    </View>
@@ -76,13 +76,13 @@ function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'rel
    <View style={styles.row}><Ionicons name={s.kind==='countdown'?'timer-outline':s.kind==='daily'?'repeat-outline':'calendar-outline'} color={t.accent} size={24}/><View style={{flex:1}}><Txt>{s.label}</Txt><Txt muted>{kindName(s.kind)} · {names} · {s.desired_state?'ON':'OFF'}</Txt></View><Txt color={enabled?t.good:t.muted}>{enabled?(overdue?'Due':'Active'):'Inactive'}</Txt></View>
    <Txt big>{s.kind==='daily'?displayTime12(manilaDateTime(due).slice(11)):displayManila(due)}</Txt>
    {s.kind==='daily'?<Txt muted>Every day · PHT</Txt>:<Txt muted>Philippine time</Txt>}
-   {s.kind==='countdown'&&enabled&&!overdue?<View style={[local.timer,{backgroundColor:t.soft}]}><Txt big color={t.accent}>{remaining(due-displayClock)}</Txt><Txt muted>Remaining (phone estimate)</Txt></View>:null}
+   {s.kind==='countdown'&&enabled&&!overdue?<View style={local.timer}><Txt big color={t.accent}>{remaining(due-displayClock)}</Txt><Txt muted>Remaining (phone estimate)</Txt></View>:null}
    {overdue?<Txt color={t.warn}>{displayClock-due>60000?'Overdue · awaiting controller sync; old occurrences may be missed.':'Due · awaiting controller sync.'}</Txt>:null}
    {group.map(x=><Txt key={x.id} muted>{data.relays.find(r=>r.id===x.relay_id)?.name??'Light'}: {scheduleStatus(x,now)}</Txt>)}
    <View style={styles.row}><View style={{flex:1}}><Button label={enabled?'Pause':s.kind==='daily'?'Resume':'Enable'} secondary disabled={busy||(!enabled&&!canEnable)} onPress={()=>void mutate(()=>api.manageAutomation(s.batch_id,enabled?'disable':'enable'),['schedules'])}/></View><View style={{flex:1}}><Button label="Delete" secondary disabled={busy} onPress={()=>Alert.alert('Delete automation?','Future runs will be removed. Commands already sent to the controller are not undone.',[{text:'Cancel',style:'cancel'},{text:'Delete',style:'destructive',onPress:()=>void mutate(()=>api.manageAutomation(s.batch_id,'delete'),['schedules'])}])}/></View></View>
   </Card>;})}
  </>;
 }
-const local=StyleSheet.create({timer:{borderRadius:12,padding:12,alignItems:'center',gap:4},summary:{borderRadius:12,borderWidth:1,padding:12,gap:8}});
+const local=StyleSheet.create({timer:{paddingVertical:6,alignItems:'center',gap:4},summary:{paddingVertical:6,gap:8}});
 
 export const Schedules=React.memo(SchedulesContent,(a,b)=>a.data.device.id===b.data.device.id&&a.data.relays===b.data.relays&&a.data.settings.gesture_enabled===b.data.settings.gesture_enabled&&a.data.settings.mode===b.data.settings.mode&&a.data.schedules===b.data.schedules&&a.busy===b.busy&&a.mutate===b.mutate&&a.now===b.now&&a.preset===b.preset);
