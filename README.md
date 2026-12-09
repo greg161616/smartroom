@@ -4,7 +4,7 @@
 
 **Your room. Your control. Anywhere.**
 
-SmartRoom combines a React Native / Expo Router Android application, Supabase PostgreSQL and Edge Functions, and a WeMos ESP8266 with ultrasonic input and two relay outputs. Local gestures continue during an internet outage. The cloud supports remote control, device-reported states, activity logs, daily and one-time schedules, countdowns, and morning/bedtime presets.
+SmartRoom combines a React Native / Expo Router Android application, Supabase PostgreSQL and Edge Functions, and a WeMos ESP8266 with two relay outputs. The controller works without an ultrasonic sensor and is cloud-only: it accepts remote commands, reports relay states and activity logs, and checks schedules over Wi-Fi. If the cloud connection drops, it holds the current relay states and retries; outputs initialize OFF after a power restart. The cloud supports daily and one-time schedules, countdowns, and morning/bedtime presets.
 
 **Status:** release candidate source package; physical hardware testing, live database verification and a signed Android build must be completed before calling it a production release. No APK or signing credentials are supplied. No monthly hosting service is added; hosted usage remains subject to Supabase and optional EAS free-plan limits.
 
@@ -13,7 +13,7 @@ SmartRoom combines a React Native / Expo Router Android application, Supabase Po
 - Complete 30-file `mobile/src` based on Phase 5.2, including all native pickers, Realtime lifecycle, silent resynchronization, heartbeat handling, controls, authentication, schedules, activity and theme settings.
 - Original 1024×1024 launcher icon, adaptive foreground/monochrome layers, light and dark splash assets, editable SVG logo.
 - Release config merge script, reference app/EAS JSON, updated login branding, About version label, HTTPS/publishable-key validation.
-- Full SQL migration history 001–006, existing Phase 5 Edge Function and Phase 4 firmware reference. Existing installations do not need to apply a new migration or flash the firmware.
+- Full SQL migration history 001–009, updated device-sync Edge Function and ESP8266 firmware diagnostics. Device event history is available in the app with paginated loading.
 - Unit/mock tests, [Windows build instructions](docs/WINDOWS-APK.md), [security review](docs/SECURITY.md), [release checklist](docs/RELEASE-CHECKLIST.md).
 
 **This is an upgrade overlay for your existing Expo project, not a replacement package.json or lockfile.** The exact installed Expo SDK and native dependencies on your PC were not supplied. Keeping them avoids upgrading SDKs during release. The package includes reference config rather than guessing your installed version. No `node_modules`, actual `.env`, signing key, device token, or private `config.h` is included.
@@ -28,6 +28,7 @@ SmartRoom combines a React Native / Expo Router Android application, Supabase Po
 ```powershell
 node scripts/prepare-release.cjs
 npx expo install expo-splash-screen expo-system-ui expo-constants
+npx expo install expo-image-picker expo-file-system
 npx expo-doctor@latest
 npx tsc --noEmit
 npx expo config --type public
@@ -72,9 +73,9 @@ Follow [Windows signed APK guide](docs/WINDOWS-APK.md). The free local route use
 
 ## 4. Existing backend and firmware
 
-No new SQL migration, Edge Function deployment or ESP8266 upload is required when Phase 5.2 is installed and working. Keep the previous 10-second controller sync and the `smartroom_live` signal table. App synchronization is event-driven; the app catches up in the foreground and does not run a permanent background WebSocket.
+Apply `supabase/008.sql` and `supabase/010.sql` to an existing database to enable owner-only deletion of activity history from the mobile Activity screen. Migration 010 clears ESP/device logs and completed command history while preserving pending commands and saved schedules. No Edge Function deployment or ESP8266 upload is required. Keep the previous 10-second controller sync and the `smartroom_live` signal table. App synchronization is event-driven; the app catches up in the foreground and does not run a permanent background WebSocket.
 
-For a completely new installation only: create a Supabase project, run 001.sql through 006.sql in sequence once, enable email authentication, deploy the provided `device-sync` function with `--no-verify-jwt` (it validates a separate device token), register a test account and issue a new private controller token. Copy `firmware/SmartRoom/config.example.h` to `config.h`, enter your own credentials, verify GPIO mapping and voltage compatibility, compile using the ESP8266 board core and ArduinoJson 7.x, and test with mains loads disconnected. Follow earlier setup and consult the security notes before any permanent installation. Never rerun 001–005 on a populated database simply to install this release.
+For an existing installation, apply `supabase/008.sql` if owner-only log clearing is not already enabled, then apply `supabase/009.sql` and `supabase/010.sql`. Deploy the updated `device-sync` Edge Function before flashing the updated ESP8266 firmware; this starts collecting diagnostic events without rejecting older relay-event batches. The app stores the selected background on the phone and copies selected photos into app-owned storage. Selecting a color preset also updates the app accent and control colors to match; photo backgrounds use the current light/dark palette with a mode-matched overlay. Cards use consistent rounded, theme-tinted surfaces. For a completely new installation: create a Supabase project, run the SQL migrations in sequence, enable email authentication, register a test account and issue a new private controller token. Copy `firmware/SmartRoom/config.example.h` to `config.h`, enter your own credentials, verify GPIO mapping and voltage compatibility, compile using the ESP8266 board core and ArduinoJson 7.x, and test with mains loads disconnected. Follow earlier setup and consult the security notes before any permanent installation. Never rerun 001–005 on a populated database simply to install this release.
 
 For a new Expo app only, create a default Expo Router TypeScript project on your PC with `npx create-expo-app@latest mobile`, remove its example route directory, then copy this overlay and follow section 1. Ensure `main` is `expo-router/entry`. Install the source dependencies using `npx expo install @supabase/supabase-js @react-native-async-storage/async-storage react-native-url-polyfill @expo/vector-icons react-native-safe-area-context react-native-screens expo-router expo-linking expo-constants expo-status-bar expo-splash-screen expo-system-ui @react-native-community/datetimepicker @react-native-community/slider`. The template may already include most of these. Verify your Expo SDK compatibility; this fresh-template path has not been built here.
 

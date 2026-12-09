@@ -1,4 +1,4 @@
--- OPTIONAL: Run only in a development Supabase project with migrations 001–005,
+-- OPTIONAL: Run only in a development Supabase project with migrations 001–009,
 -- and at least one registered test account. No hardware is needed. All writes are rolled back.
 begin;
 do $$
@@ -14,9 +14,11 @@ begin
  insert into public.relays(device_id,channel,name) values(dev,2,'Test 2') returning id into light2;
  insert into public.device_settings(device_id) values(dev);
  token:=public.smartroom_issue_device_token(dev);
- -- Initial reset poll must not deliver any commands.
- result:=public.smartroom_device_sync_v5(dev,token,false,false,'{}'::uuid[],true,'[]'::jsonb);
+ -- Initial reset poll must not deliver commands and should persist ESP diagnostics.
+ result:=public.smartroom_device_sync_v5(dev,token,false,false,'{}'::uuid[],true,
+   '[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"diagnostic","message":"Controller started; relay outputs initialized OFF","epoch":0}]'::jsonb);
  if jsonb_array_length(result->'commands')<>0 then raise exception 'Initial poll failed'; end if;
+ if not exists(select 1 from public.activity_logs where device_id=dev and offline_event_id='aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' and message='Controller started; relay outputs initialized OFF') then raise exception 'ESP diagnostic was not saved'; end if;
  -- Both-light countdown creates one group and two relay records; simulate reaching deadline.
  batch:=public.smartroom_create_automation(dev,0,true,'countdown',null,null,1,'Countdown test');
  if (select count(*) from public.schedules where batch_id=batch)<>2 then raise exception 'Batch incorrect'; end if;

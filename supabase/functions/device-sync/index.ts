@@ -1,16 +1,25 @@
 // SmartRoom automation verification build — 2026-11-25.
 // Custom machine authentication. Deploy with verify_jwt=false ONLY for this function.
 // GET exposes only the processor version. Device synchronization requires POST + private device token.
-const SCHEDULER_BUILD = 'smartroom-v5-20261125';
+const SCHEDULER_BUILD = 'smartroom-v6-20261209';
 const SCHEDULER_RPC = 'smartroom_device_sync_v5';
+const PROCESSOR = 'v6';
 // No service key is ever returned or installed on the ESP8266.
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const tokenPattern = /^[0-9a-f]{64}$/;
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), {
-  status, headers: {'Content-Type':'application/json','Cache-Control':'no-store','X-SmartRoom-Processor':'v5'},
+  status, headers: {'Content-Type':'application/json','Cache-Control':'no-store','X-SmartRoom-Processor':PROCESSOR},
 });
+const isRecord = (value:unknown):value is Record<string,unknown> =>
+  typeof value==='object'&&value!==null&&!Array.isArray(value);
+function validDeviceEvent(value:unknown):boolean {
+  if(!isRecord(value)||typeof value.id!=='string'||!/^[0-9a-f]{32}$/.test(value.id)||
+    typeof value.epoch!=='number'||!Number.isInteger(value.epoch)||value.epoch<0||value.epoch>4102444800)return false;
+  if(value.kind==='diagnostic')return typeof value.message==='string'&&/^[\x20-\x7e]{1,80}$/.test(value.message);
+  return value.kind===undefined&&(value.channel===1||value.channel===2)&&typeof value.state==='boolean';
+}
 Deno.serve(async (req: Request) => {
-  if (req.method !== 'POST') return reply(405,{error:'POST required',processor:'v5',build:SCHEDULER_BUILD});
+  if (req.method !== 'POST') return reply(405,{error:'POST required',processor:PROCESSOR,build:SCHEDULER_BUILD});
   const token = req.headers.get('x-device-token') ?? '';
   if (!tokenPattern.test(token)) return reply(401,{error:'Device authentication failed'});
   try {
@@ -33,11 +42,8 @@ Deno.serve(async (req: Request) => {
       !b.ack.every((x: unknown) => typeof x === 'string' && uuid.test(x))) return reply(400,{error:'Invalid sync payload'});
     // Phase 3 firmware remains supported; absent events means an empty batch.
     const events = b.events === undefined ? [] : b.events;
-    if (!Array.isArray(events) || events.length > 8 || !events.every((e: any) =>
-      e && typeof e.id === 'string' && /^[0-9a-f]{32}$/.test(e.id) &&
-      (e.channel === 1 || e.channel === 2) && typeof e.state === 'boolean' &&
-      Number.isInteger(e.epoch) && e.epoch >= 0 && e.epoch <= 4102444800))
-      return reply(400,{error:'Invalid offline event batch'});
+    if (!Array.isArray(events) || events.length > 8 || !events.every(validDeviceEvent))
+      return reply(400,{error:'Invalid device event batch'});
     const url = Deno.env.get('SUPABASE_URL');
     const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     if (!url || !key) return reply(503,{error:'Server configuration missing'});
