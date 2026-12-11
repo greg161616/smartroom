@@ -64,6 +64,21 @@ export function commandExpiryCutoff(commands:readonly Command[]|undefined,now:nu
  }
  return cutoff;
 }
+export type LightGroupState = 'on' | 'off' | 'mixed' | 'unknown';
+
+export function getLightControls(relays: readonly Relay[], commands: readonly Command[], expiryCutoff: number) {
+ const lights = relays.map(relay => {
+  const latest = commands.find(command => command.relay_id === relay.id);
+  const pending = latest?.status === 'pending' && Date.parse(latest.expires_at) > expiryCutoff;
+  return {relay, pending, isOn: pending ? latest.desired_state : relay.actual_state};
+ });
+ const onCount = lights.filter(light => light.isOn === true).length;
+ let groupState: LightGroupState = 'off';
+ if (!lights.length || lights.some(light => light.isOn === null)) groupState = 'unknown';
+ else if (onCount === lights.length) groupState = 'on';
+ else if (onCount > 0) groupState = 'mixed';
+ return {lights, groupState, turnAllOn: onCount === 0};
+}
 // No clock polling: a timeout is needed only at a visible deadline.
 export function nextDeadline(snapshot:Snapshot|null,now:number):number|null{
  if(!snapshot)return null;

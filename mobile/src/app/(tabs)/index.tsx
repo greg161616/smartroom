@@ -10,7 +10,7 @@ import {Screen} from '../../components/Screen';
 import {Clock} from '../../components/Clock';
 import {AllRelaysToggle, RelayCard} from '../../components/RelayCard';
 import {displayTime12, kindName, manilaDateTime} from '../../lib/automation';
-import {commandExpiryCutoff} from '../../lib/liveModel';
+import {commandExpiryCutoff, getLightControls} from '../../lib/liveModel';
 
 const presets = [
   {id: 'bedtime', title: 'Bedtime', detail: 'All lights off', icon: 'moon-outline'},
@@ -21,7 +21,7 @@ const entrance = FadeInDown.duration(220).reduceMotion(ReduceMotion.System);
 const statusEntrance = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 
 function openPreset(preset: (typeof presets)[number]['id']) {
-  router.push({pathname: '/schedules', params: {preset, seed: String(Date.now())}});
+  router.push({pathname: '/calendar', params: {section: 'automation', preset, seed: String(Date.now())}});
 }
 
 export default function Home() {
@@ -41,12 +41,7 @@ export default function Home() {
   const next = useDevice(s => s.data?.schedules
     .filter(schedule => schedule.enabled && Date.parse(schedule.run_at) > s.now)
     .sort((a, b) => Date.parse(a.run_at) - Date.parse(b.run_at))[0]);
-  const lights = relays?.map(relay => {
-    const latest = commands?.find(command => command.relay_id === relay.id);
-    const pending = latest?.status === 'pending' && Date.parse(latest.expires_at) > expiryCutoff;
-    const isOn = pending ? latest.desired_state : relay.actual_state === true;
-    return {relay, pending, isOn, latest};
-  }) ?? [];
+  const {lights, groupState, turnAllOn} = getLightControls(relays ?? [], commands ?? [], expiryCutoff);
   const status = !cloudReady ? 'Unknown' : online ? 'Online' : 'Offline';
   const card = {...cardSurfaceStyle(t),...cardShadowStyle(t)};
   const title = [home.title, {color: t.text}];
@@ -85,13 +80,14 @@ export default function Home() {
           <View style={home.relayRow}>
             <View style={home.relayList}>
               {lights.map(({relay, isOn, pending}) => (
-                <RelayCard key={relay.id} relay={relay} isOn={isOn} pending={pending} online={online}
+                <RelayCard key={relay.id} relay={relay} isOn={isOn === true} pending={pending} online={online}
                   disabled={disabled} control={control}/>
               ))}
             </View>
             {lights.length > 0 ? (
               <AllRelaysToggle
-                allOn={lights.every(light => light.isOn)}
+                state={groupState}
+                turnAllOn={turnAllOn}
                 pending={lights.some(light => light.pending)}
                 disabled={disabled}
                 onToggle={state => control(0, state)}
@@ -118,7 +114,7 @@ export default function Home() {
             </View>
           </View>
 
-          <MotionButton onPress={() => router.push('/schedules')} style={[home.row, card]}>
+          <MotionButton onPress={() => router.push({pathname: '/calendar', params: {section: 'automation'}})} style={[home.row, card]}>
             <Ionicons name="calendar-outline" color={t.accent} size={20}/>
             <View style={home.grow}>
               <Text style={title}>Next schedule</Text>

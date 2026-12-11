@@ -23,6 +23,27 @@ const queuedCommands=[
 assert.equal(m.commandExpiryCutoff(queuedCommands,start+29999),-Infinity);
 assert.equal(m.commandExpiryCutoff(queuedCommands,start+31000),start+30000);
 assert.equal(m.commandExpiryCutoff(queuedCommands,start+32000),start+32000);
+
+const secondRelay={...relay,id:'r2',channel:2};
+const pendingOn={id:'c1',relay_id:relay.id,desired_state:true,status:'pending',expires_at:new Date(start+30000).toISOString()};
+function checkButtons(states,commands,now,expectedLights,expectedGroup,turnAllOn){
+ const relays=[relay,secondRelay].map((row,i)=>({...row,actual_state:states[i]}));
+ const controls=m.getLightControls(relays,commands,m.commandExpiryCutoff(commands,now));
+ assert.deepEqual(Array.from(controls.lights,light=>[light.isOn,light.pending]),expectedLights);
+ assert.equal(controls.groupState,expectedGroup);
+ assert.equal(controls.turnAllOn,turnAllOn);
+}
+checkButtons([false,false],[],start,[[false,false],[false,false]],'off',true);
+checkButtons([true,false],[],start,[[true,false],[false,false]],'mixed',false);
+checkButtons([false,true],[],start,[[false,false],[true,false]],'mixed',false);
+checkButtons([true,true],[],start,[[true,false],[true,false]],'on',false);
+checkButtons([null,false],[],start,[[null,false],[false,false]],'unknown',true);
+checkButtons([false,false],[pendingOn],start,[[true,true],[false,false]],'mixed',false);
+checkButtons([false,false],[pendingOn,{...pendingOn,id:'c2',relay_id:secondRelay.id}],start,[[true,true],[true,true]],'on',false);
+checkButtons([false,false],[pendingOn],start+30000,[[false,false],[false,false]],'off',true);
+checkButtons([true,false],[{...pendingOn,status:'applied'}],start,[[true,false],[false,false]],'mixed',false);
+checkButtons([true,false],[{...pendingOn,desired_state:false}],start,[[false,true],[false,false]],'off',true);
+
 const merged=m.mergeSnapshot(initial,{relays:[{...relay,updated_at:new Date(start+10000).toISOString()}]});assert.equal(merged,initial);
 const changed=m.mergeSnapshot(initial,{relays:[{...relay,actual_state:true}]});assert.notEqual(changed.relays[0],relay);assert.equal(changed.settings,initial.settings);
 assert.equal(m.commandText({desired_state:true,status:'pending',expires_at:new Date(start+30000).toISOString()},start+30000),'Request ON · expired (local estimate)');

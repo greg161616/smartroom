@@ -15,6 +15,7 @@ import Animated, {
   withTiming,
 } from 'react-native-reanimated';
 import type {Relay} from '../lib/types';
+import type {LightGroupState} from '../lib/liveModel';
 import {MotionButton, cardShadowStyle, cardSurfaceStyle, contrastOn, useTheme} from './ui';
 
 const spring = {damping: 18, stiffness: 260, overshootClamping: true, reduceMotion: ReduceMotion.System};
@@ -126,19 +127,22 @@ export const RelayCard = React.memo(function RelayCard({
 });
 
 export const AllRelaysToggle = React.memo(function AllRelaysToggle({
-  allOn,
+  state,
+  turnAllOn,
   pending,
   disabled,
   onToggle,
 }: {
-  allOn: boolean;
+  state: LightGroupState;
+  turnAllOn: boolean;
   pending: boolean;
   disabled: boolean;
   onToggle: (state: boolean) => void;
 }) {
   const t = useTheme();
   const isDark = t.scheme === 'dark';
-  const progress = useDerivedValue(() => withSpring(allOn ? 1 : 0, spring));
+  const isOn = state === 'on' || state === 'mixed' || !turnAllOn;
+  const progress = useDerivedValue(() => withSpring(isOn ? 1 : 0, spring));
   const busy = disabled || pending;
 
   const offTrack = isDark ? '#585E68' : '#8C8C8C';
@@ -160,9 +164,9 @@ export const AllRelaysToggle = React.memo(function AllRelaysToggle({
   return (
     <View style={[local.allCard, cardSurfaceStyle(t, 18), cardShadowStyle(t)]}>
       <MotionButton
-        accessibilityLabel={`Turn all ${allOn ? 'off' : 'on'}`}
+        accessibilityLabel={`Turn all ${turnAllOn ? 'on' : 'off'}`}
         disabled={busy}
-        onPress={() => onToggle(!allOn)}
+        onPress={() => onToggle(turnAllOn)}
         style={[local.trackWrap, busy && !pending && local.disabledButton]}
       >
         <Animated.View style={[local.track, trackStyle]}>
@@ -172,9 +176,7 @@ export const AllRelaysToggle = React.memo(function AllRelaysToggle({
           <Animated.View style={[local.trackSlot, local.trackSlotBottom, onTextStyle]}>
             <Text style={[local.trackStateText, {color: onLabelColor}]}>ON</Text>
           </Animated.View>
-          <Animated.View style={[local.thumb, thumbStyle]}>
-            {pending ? <DottedSpinner color="#111111" /> : null}
-          </Animated.View>
+          <Animated.View style={[local.thumb, thumbStyle]} />
         </Animated.View>
       </MotionButton>
       <Text style={[local.allLabel, {color: t.text}]}>Both</Text>

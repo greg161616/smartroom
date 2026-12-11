@@ -7,12 +7,16 @@ import {useAuth} from '../../contexts/AppContext';
 import {DeviceProvider} from '../../contexts/DeviceContext';
 import {useTheme} from '../../components/ui';
 import {StartupSkeleton} from '../../components/Screen';
+import {ReminderService} from '../../components/ReminderService';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const TAB_ICONS: Record<string, {active: IconName; inactive: IconName; label: string}> = {
   index: {active: 'home', inactive: 'home-outline', label: 'Home'},
-  schedules: {active: 'calendar', inactive: 'calendar-outline', label: 'Schedules'},
+  notes: {active: 'document-text', inactive: 'document-text-outline', label: 'Notes'},
+  workout: {active: 'barbell', inactive: 'barbell-outline', label: 'Workout'},
+  salary: {active: 'wallet', inactive: 'wallet-outline', label: 'Salary'},
+  calendar: {active: 'calendar', inactive: 'calendar-outline', label: 'Calendar'},
   activity: {active: 'time', inactive: 'time-outline', label: 'Activity'},
   settings: {active: 'settings', inactive: 'settings-outline', label: 'Settings'},
 };
@@ -33,7 +37,9 @@ function FloatingTabBar({state, navigation}: TabBarProps) {
   const {width} = useWindowDimensions();
 
   const bottomOffset = Math.max(insets.bottom, 14);
-  const barWidth = Math.min(280, Math.max(220, width - 64));
+  const barWidth = Math.min(360, Math.max(210, width - 24));
+  const visibleRoutes = state.routes.filter(route => route.name !== 'schedules');
+  const buttonWidth = Math.min(48, (barWidth - 16) / Math.max(1, visibleRoutes.length));
 
   return (
     <View
@@ -65,8 +71,8 @@ function FloatingTabBar({state, navigation}: TabBarProps) {
           elevation: 8,
         }}
       >
-        {state.routes.map((route, index) => {
-          const focused = state.index === index;
+        {visibleRoutes.map(route => {
+          const focused = state.routes[state.index]?.key === route.key;
           const meta = TAB_ICONS[route.name] ?? {active: 'ellipse', inactive: 'ellipse-outline', label: route.name};
           const color = focused ? t.accent : t.muted;
 
@@ -93,7 +99,7 @@ function FloatingTabBar({state, navigation}: TabBarProps) {
               accessibilityState={{selected: focused}}
               onPress={onPress}
               style={{
-                width: 48,
+                width: buttonWidth,
                 height: 38,
                 borderRadius: 19,
                 alignItems: 'center',
@@ -128,10 +134,15 @@ export default function Layout() {
         }}
       >
         <Tabs.Screen name="index" options={{title: 'Home'}} />
-        <Tabs.Screen name="schedules" options={{title: 'Schedules'}} />
+        <Tabs.Screen name="schedules" options={{href: null}} />
+        <Tabs.Screen name="notes" options={{title: 'Notes'}} />
+        <Tabs.Screen name="workout" options={{title: 'Workout'}} />
+        <Tabs.Screen name="salary" options={{title: 'Salary'}} />
+        <Tabs.Screen name="calendar" options={{title: 'Calendar'}} />
         <Tabs.Screen name="activity" options={{title: 'Activity'}} />
         <Tabs.Screen name="settings" options={{title: 'Settings'}} />
       </Tabs>
+      <ReminderService />
     </DeviceProvider>
   );
 }
