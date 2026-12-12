@@ -264,12 +264,12 @@ export function CalendarEventEditor({visible, initial, saving, onClose, onSave, 
           </View>
         </View>
         <View style={styles.fieldGroup}>
-          <Text style={[styles.label, {color: t.muted}]}>REMINDER · BROWSER NOTIFICATION WHEN ALLOWED</Text>
+          <Text style={[styles.label, {color: t.muted}]}>REMINDER</Text>
           <View style={styles.chipRow}>
             <Chip label="None" active={draft.reminderOffset === null} onPress={() => update({reminderOffset: null})} />
             {REMINDER_OFFSETS.map(offset => <Chip key={offset} label={`${offset} min`} active={draft.reminderOffset === offset} onPress={() => update({reminderOffset: offset})} />)}
           </View>
-          <Text style={[styles.hint, {color: t.muted}]}>Reminders are shown in-app; browser notifications require permission and the app open.</Text>
+          <Text style={[styles.hint, {color: t.muted}]}>Reminders are shown in-app and via push notifications when allowed.</Text>
         </View>
         {draft.recurrence !== 'none' ? (
           <Text style={[styles.hint, {color: PURPLE}]}>Changes and deletion apply to the entire repeating series.</Text>
@@ -373,22 +373,6 @@ export function WorkoutReminderEditor({visible, schedule, initial, saving, onClo
             ))}
           </View>
         </View>
-        <View style={styles.switchRow}>
-          <View style={{flex: 1, gap: 3}}>
-            <Text style={[styles.bodyTitle, {color: t.text}]}>Browser notification</Text>
-            <Text style={[styles.hint, {color: t.muted}]}>Requires browser permission; works only while the app is open.</Text>
-          </View>
-          <Switch value={draft.browserNotifications} onValueChange={async enabled => {
-            if (!enabled) {
-              setDraft(current => ({...current, browserNotifications: false}));
-              return;
-            }
-            if (await onPermission()) setDraft(current => ({...current, browserNotifications: true}));
-          }} trackColor={{false: t.line, true: `${PURPLE}88`}} thumbColor={draft.browserNotifications ? PURPLE : t.muted} />
-        </View>
-        <Text style={[styles.hint, {color: t.muted}]}>
-          Browser timers do not send reminders after the application is closed. No background push service is configured.
-        </Text>
       </ModalFrame>
     </Modal>
   );

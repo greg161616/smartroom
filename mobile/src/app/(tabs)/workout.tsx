@@ -11,18 +11,24 @@ import {
   Switch,
   Text,
   TextInput,
+  Vibration,
   View,
 } from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import {setAudioModeAsync, useAudioPlayer} from 'expo-audio';
 import {useAuth} from '../../contexts/AppContext';
-import {err, useTheme} from '../../components/ui';
+import {cardSurfaceStyle, contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {manilaDateTime} from '../../lib/automation';
+import {WorkoutDemo} from '../../components/WorkoutDemo';
 import {
+  BUNDLED_EXERCISES,
   buildWorkoutSteps,
   calculateWorkoutStreak,
   createTemplateRoutines,
+  filterExercises,
   formatWorkoutTime,
   WEEKDAYS,
   WORKOUT_CATEGORIES,
@@ -38,6 +44,8 @@ import {
 import {formatManilaClock, formatManilaDate, nextScheduledWorkoutStart} from '../../lib/calendarModel';
 
 const PURPLE = '#A855F7';
+const EXERCISE_CACHE_KEY = 'smartroom-workout-exercises-v1';
+const EXERCISE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 type Section = 'discover' | 'routines' | 'progress' | 'schedule';
 type SessionStatus = 'in_progress' | 'completed' | 'abandoned';
 type WorkoutSession = {
@@ -108,10 +116,113 @@ type RoutineDraft = {
 type ScheduleDraft = {
   routineId: string;
   frequency: 'daily' | 'weekly';
-  weekday: number;
+  weekdays: number[];
   time: string;
   notifications: boolean;
 };
+
+function isExercise(value: unknown): value is Exercise {
+  if (!value || typeof value !== 'object') return false;
+  const item = value as Partial<Exercise>;
+  return typeof item.id === 'string'
+    && typeof item.slug === 'string'
+    && typeof item.name === 'string'
+    && typeof item.category === 'string'
+    && WORKOUT_CATEGORIES.some(category => category === item.category)
+    && typeof item.instructions === 'string'
+    && typeof item.beginner_modification === 'string'
+    && typeof item.safety_instructions === 'string'
+    && typeof item.default_reps === 'number'
+    && typeof item.default_duration_seconds === 'number'
+    && (item.primary_muscles === undefined || Array.isArray(item.primary_muscles))
+    && (item.equipment === undefined || Array.isArray(item.equipment));
+}
+
+function parseCachedExerciseCatalog(raw: string | null): {exercises: Exercise[]; fresh: boolean} | null {
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const cache = parsed as {version?: unknown; cachedAt?: unknown; exercises?: unknown};
+    if (cache.version !== 1 || typeof cache.cachedAt !== 'number' || !Array.isArray(cache.exercises)) return null;
+    const exercises = cache.exercises.filter(isExercise);
+    if (!exercises.length) return null;
+    return {
+      exercises,
+      fresh: Date.now() - cache.cachedAt < EXERCISE_CACHE_TTL_MS,
+    };
+  } catch {
+    return null;
+  }
+}
+
+const HOURS_12 = Array.from({length: 12}, (_, i) => i + 1);
+const MINUTES_60 = Array.from({length: 60}, (_, i) => i);
+
+function ScrollTimePicker({value, onChange}: {value: string; onChange: (next: string) => void}) {
+  const t = useTheme();
+  const [rawH, rawM] = value.split(':').map(Number);
+  const hh24 = Number.isFinite(rawH) ? Math.min(23, Math.max(0, rawH)) : 18;
+  const mm = Number.isFinite(rawM) ? Math.min(59, Math.max(0, rawM)) : 0;
+  const period: 'AM' | 'PM' = hh24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hh24 % 12 || 12;
+
+  const emit = (nextHour12: number, nextMinute: number, nextPeriod: 'AM' | 'PM') => {
+    const h24 = nextPeriod === 'AM'
+      ? (nextHour12 === 12 ? 0 : nextHour12)
+      : (nextHour12 === 12 ? 12 : nextHour12 + 12);
+    onChange(`${String(h24).padStart(2, '0')}:${String(nextMinute).padStart(2, '0')}`);
+  };
+
+  return (
+    <View style={[styles.timePickerCard, {backgroundColor: t.soft, borderColor: t.line}]}>
+      <Text style={[styles.timePickerValue, {color: t.accent}]}>
+        {hour12}:{String(mm).padStart(2, '0')} {period} · PHT
+      </Text>
+      <View style={styles.timePickerColumns}>
+        <ScrollView style={styles.timeCol} nestedScrollEnabled showsVerticalScrollIndicator={false}>
+          {HOURS_12.map(h => {
+            const active = h === hour12;
+            return (
+              <Pressable key={h} onPress={() => emit(h, mm, period)}
+                style={[styles.timeOption, active && {backgroundColor: withAlpha(t.accent, 0.18)}]}>
+                <Text style={{color: active ? t.accent : t.text, fontWeight: active ? '800' : '500', fontSize: 15}}>
+                  {String(h).padStart(2, '0')}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        <ScrollView style={styles.timeCol} nestedScrollEnabled showsVerticalScrollIndicator={false}>
+          {MINUTES_60.map(m => {
+            const active = m === mm;
+            return (
+              <Pressable key={m} onPress={() => emit(hour12, m, period)}
+                style={[styles.timeOption, active && {backgroundColor: withAlpha(t.accent, 0.18)}]}>
+                <Text style={{color: active ? t.accent : t.text, fontWeight: active ? '800' : '500', fontSize: 15}}>
+                  {String(m).padStart(2, '0')}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        <View style={styles.timePeriodCol}>
+          {(['AM', 'PM'] as const).map(p => {
+            const active = p === period;
+            return (
+              <Pressable key={p} onPress={() => emit(hour12, mm, p)}
+                style={[styles.timeOption, active && {backgroundColor: withAlpha(t.accent, 0.18)}]}>
+                <Text style={{color: active ? t.accent : t.text, fontWeight: active ? '800' : '600', fontSize: 14}}>
+                  {p}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    </View>
+  );
+}
 
 const SECTION_LABELS: {id: Section; label: string; icon: React.ComponentProps<typeof Ionicons>['name']}[] = [
   {id: 'discover', label: 'Discover', icon: 'compass-outline'},
@@ -119,12 +230,6 @@ const SECTION_LABELS: {id: Section; label: string; icon: React.ComponentProps<ty
   {id: 'progress', label: 'Progress', icon: 'stats-chart-outline'},
   {id: 'schedule', label: 'Schedule', icon: 'calendar-outline'},
 ];
-
-function notificationPermission(): NotificationPermission | 'unsupported' {
-  return Platform.OS === 'web' && typeof Notification !== 'undefined'
-    ? Notification.permission
-    : 'unsupported';
-}
 
 function localDateKey(date: Date) {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
@@ -145,7 +250,7 @@ function deadlineAfter(seconds: number) {
 
 function Card({children, style}: {children: React.ReactNode; style?: object}) {
   const t = useTheme();
-  return <View style={[styles.card, {backgroundColor: t.card, borderColor: t.line}, style]}>{children}</View>;
+  return <View style={[styles.card, cardSurfaceStyle(t, 18), style]}>{children}</View>;
 }
 
 function Chip({label, active, onPress}: {label: string; active: boolean; onPress: () => void}) {
@@ -153,9 +258,9 @@ function Chip({label, active, onPress}: {label: string; active: boolean; onPress
   return (
     <Pressable onPress={onPress} style={[
       styles.chip,
-      {borderColor: active ? PURPLE : t.line, backgroundColor: active ? `${PURPLE}24` : t.card},
+      {borderColor: active ? t.accent : t.line, backgroundColor: active ? withAlpha(t.accent, 0.16) : t.card},
     ]}>
-      <Text style={{color: active ? PURPLE : t.muted, fontWeight: active ? '700' : '500'}}>{label}</Text>
+      <Text style={{color: active ? t.accent : t.muted, fontWeight: active ? '700' : '500'}}>{label}</Text>
     </Pressable>
   );
 }
@@ -174,6 +279,7 @@ function ActionButton({
   icon?: React.ComponentProps<typeof Ionicons>['name'];
 }) {
   const t = useTheme();
+  const fg = secondary ? t.text : contrastOn(t.accent);
   return (
     <Pressable
       accessibilityRole="button"
@@ -181,12 +287,12 @@ function ActionButton({
       onPress={onPress}
       style={[
         styles.actionButton,
-        {backgroundColor: secondary ? t.soft : PURPLE, borderColor: t.line, opacity: disabled ? 0.5 : 1},
+        {backgroundColor: secondary ? t.soft : t.accent, borderColor: t.line, opacity: disabled ? 0.5 : 1},
         secondary && styles.secondaryButton,
       ]}
     >
-      {icon ? <Ionicons name={icon} size={17} color={secondary ? t.text : '#FFFFFF'} /> : null}
-      <Text style={{color: secondary ? t.text : '#FFFFFF', fontWeight: '700'}}>{label}</Text>
+      {icon ? <Ionicons name={icon} size={17} color={fg} /> : null}
+      <Text style={{color: fg, fontWeight: '700'}}>{label}</Text>
     </Pressable>
   );
 }
@@ -425,13 +531,27 @@ function RoutineEditor({
   );
 }
 
-export default function WorkoutPage() {
+export default function WorkoutPage({
+  embedded = false,
+  initialRoutineId,
+  initialRoutineName,
+}: {
+  embedded?: boolean;
+  initialRoutineId?: string;
+  initialRoutineName?: string;
+} = {}) {
   const t = useTheme();
-  const {session} = useAuth();
+  const {session, background} = useAuth();
+  const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const userId = session?.user.id;
-  const [section, setSection] = useState<Section>('discover');
+  const [section, setSection] = useState<Section>(
+    initialRoutineId?.startsWith('template:') || (!initialRoutineId && !initialRoutineName)
+      ? 'discover'
+      : 'routines',
+  );
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
+  const [offlineCatalog, setOfflineCatalog] = useState(false);
   const [actionError, setActionError] = useState('');
   const [library, setLibrary] = useState<Exercise[]>([]);
   const [customRoutines, setCustomRoutines] = useState<WorkoutRoutine[]>([]);
@@ -440,6 +560,8 @@ export default function WorkoutPage() {
   const [difficulty, setDifficulty] = useState<WorkoutDifficulty>('Beginner');
   const [category, setCategory] = useState<WorkoutCategory | 'All'>('All');
   const [duration, setDuration] = useState<number>(10);
+  const [search, setSearch] = useState('');
+  const [selectedExerciseSlug, setSelectedExerciseSlug] = useState('');
   const [routineEditorVisible, setRoutineEditorVisible] = useState(false);
   const [routineSaving, setRoutineSaving] = useState(false);
   const [editingRoutine, setEditingRoutine] = useState<WorkoutRoutine | null>(null);
@@ -448,39 +570,91 @@ export default function WorkoutPage() {
   const [scheduleSaving, setScheduleSaving] = useState(false);
   const [scheduleDraft, setScheduleDraft] = useState<ScheduleDraft>({
     routineId: '',
-    frequency: 'daily',
-    weekday: manilaWeekday(),
+    frequency: 'weekly',
+    weekdays: [manilaWeekday()],
     time: '18:00',
     notifications: false,
   });
-  const [permission, setPermission] = useState(notificationPermission);
   const [player, setPlayer] = useState<PlayerState | null>(null);
   const [transitioning, setTransitioning] = useState(false);
   const [playerError, setPlayerError] = useState('');
   const [toast, setToast] = useState('');
+  const [cancelVisible, setCancelVisible] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelDetail, setCancelDetail] = useState('');
+  const [cancelling, setCancelling] = useState(false);
   const playerRef = useRef<PlayerState | null>(null);
   const transitionRef = useRef(false);
   const finishingRef = useRef(false);
+  const restCuePlayer = useAudioPlayer(require('../../../assets/workout-rest-cue.wav'));
 
   const updatePlayer = useCallback((next: PlayerState | null) => {
     playerRef.current = next;
     setPlayer(next);
   }, []);
 
+  const playRestCue = useCallback(async () => {
+    try {
+      if (Platform.OS !== 'web') Vibration.vibrate([0, 120, 80, 120]);
+      await restCuePlayer.seekTo(0);
+      restCuePlayer.play();
+    } catch (error) {
+      setActionError(`Rest cue unavailable: ${err(error)}`);
+    }
+  }, [restCuePlayer]);
+
+  useEffect(() => {
+    let active = true;
+    void setAudioModeAsync({playsInSilentMode: true}).catch(error => {
+      if (active) setActionError(`Workout sound setup failed: ${err(error)}`);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const loadData = useCallback(async () => {
     if (!userId) return;
     setLoading(true);
     setLoadError('');
+    let cachedExercises = BUNDLED_EXERCISES;
+    let useFreshCache = false;
     try {
-      const [exerciseResult, planResult, sessionResult, scheduleResult] = await Promise.all([
-        supabase.from('exercises').select('*').order('category').order('name'),
+      try {
+        const cached = parseCachedExerciseCatalog(await AsyncStorage.getItem(EXERCISE_CACHE_KEY));
+        if (cached) {
+          cachedExercises = cached.exercises;
+          useFreshCache = cached.fresh;
+        }
+      } catch (error) {
+        setActionError(`Saved exercise cache could not be read: ${err(error)}`);
+      }
+      let exerciseRows = cachedExercises;
+      if (!useFreshCache) {
+        const exerciseResult = await supabase.from('exercises').select('*').order('category').order('name');
+        if (exerciseResult.error) throw exerciseResult.error;
+        exerciseRows = (exerciseResult.data ?? []) as Exercise[];
+        if (!exerciseRows.length) throw new Error('No exercises are installed. Apply supabase/013.sql and supabase/021.sql.');
+        cachedExercises = exerciseRows;
+        try {
+          await AsyncStorage.setItem(EXERCISE_CACHE_KEY, JSON.stringify({
+            version: 1,
+            cachedAt: Date.now(),
+            exercises: exerciseRows,
+          }));
+        } catch (error) {
+          setActionError(`Exercise library loaded, but offline cache could not be saved: ${err(error)}`);
+        }
+      }
+      setLibrary(exerciseRows);
+
+      const [planResult, sessionResult, scheduleResult] = await Promise.all([
         supabase.from('workout_plans').select('*').eq('owner_id', userId).order('updated_at', {ascending: false}),
         supabase.from('workout_sessions').select('*').eq('owner_id', userId)
           .eq('status', 'completed').order('completed_at', {ascending: false}).range(0, 999),
         supabase.from('workout_schedules').select('*').eq('owner_id', userId)
           .order('next_reminder_at', {ascending: true}),
       ]);
-      if (exerciseResult.error) throw exerciseResult.error;
       if (planResult.error) throw planResult.error;
       if (sessionResult.error) throw sessionResult.error;
       if (scheduleResult.error) throw scheduleResult.error;
@@ -496,7 +670,6 @@ export default function WorkoutPage() {
         if (page.length < 1000) break;
       }
 
-      const exerciseRows = (exerciseResult.data ?? []) as Exercise[];
       const plans = (planResult.data ?? []) as DbPlan[];
       const planIds = plans.map(plan => plan.id);
       let planExercises: DbPlanExercise[] = [];
@@ -534,12 +707,15 @@ export default function WorkoutPage() {
       })) satisfies WorkoutRoutine[];
 
       setLibrary(exerciseRows);
+      setOfflineCatalog(false);
       setCustomRoutines(routines);
       setSessions(completedSessions);
       setSchedules((scheduleResult.data ?? []) as WorkoutSchedule[]);
       setLoadError('');
     } catch (error) {
-      setLoadError(err(error));
+      setLibrary(cachedExercises);
+      setOfflineCatalog(true);
+      setLoadError(`Cloud workout data is unavailable. Exercise browsing is available offline; saving routines and tracking progress require a connection. ${err(error)}`);
     } finally {
       setLoading(false);
     }
@@ -550,16 +726,22 @@ export default function WorkoutPage() {
     return () => clearTimeout(timer);
   }, [loadData]);
 
-  useEffect(() => {
-    const timer = setTimeout(() => setPermission(notificationPermission()), 0);
-    return () => clearTimeout(timer);
-  }, []);
-
   const templates = useMemo(() => createTemplateRoutines(library), [library]);
   const allRoutines = useMemo(() => [...templates, ...customRoutines], [customRoutines, templates]);
+  const requestedRoutine = useMemo(() => allRoutines.find(routine =>
+    (initialRoutineId && routine.id === initialRoutineId)
+      || (initialRoutineName && routine.name === initialRoutineName),
+  ), [allRoutines, initialRoutineId, initialRoutineName]);
   const visibleTemplates = useMemo(() => templates.filter(routine =>
-    routine.difficulty === difficulty && (category === 'All' || routine.category === category),
-  ), [category, difficulty, templates]);
+    routine.difficulty === difficulty
+    && (category === 'All' || routine.category === category)
+    && (!search.trim() || `${routine.name} ${routine.description} ${routine.exercises.map(item => item.exercise.name).join(' ')}`
+      .toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())),
+  ), [category, difficulty, search, templates]);
+  const visibleExercises = useMemo(
+    () => filterExercises(library, search, category),
+    [category, library, search],
+  );
 
   const finishWorkout = useCallback(async (current: PlayerState) => {
     if (finishingRef.current || !userId) return;
@@ -586,6 +768,46 @@ export default function WorkoutPage() {
     }
   }, [loadData, updatePlayer, userId]);
 
+  const cancelWorkout = useCallback(async () => {
+    const current = playerRef.current;
+    if (!current || cancelling || !userId) return;
+    const reasonText = cancelReason === 'Other'
+      ? (cancelDetail.trim() || 'Other')
+      : [cancelReason, cancelDetail.trim()].filter(Boolean).join(': ');
+    if (!reasonText) return;
+    setCancelling(true);
+    const endedAt = new Date();
+    const durationSeconds = Math.max(0, Math.floor((endedAt.getTime() - Date.parse(current.session.started_at)) / 1000));
+    try {
+      const {error} = await supabase.from('workout_sessions').update({
+        status: 'abandoned',
+        duration_seconds: durationSeconds,
+        cancel_reason: reasonText,
+      }).eq('id', current.session.id).eq('owner_id', userId).select('id').single();
+
+      if (error && error.message.includes('cancel_reason')) {
+        const fallback = await supabase.from('workout_sessions').update({
+          status: 'abandoned',
+          duration_seconds: durationSeconds,
+        }).eq('id', current.session.id).eq('owner_id', userId).select('id').single();
+        if (fallback.error) throw fallback.error;
+      } else if (error) {
+        throw error;
+      }
+      setCancelVisible(false);
+      setCancelReason('');
+      setCancelDetail('');
+      updatePlayer(null);
+      setPlayerError('');
+      setToast(`${current.session.routine_name} cancelled (${reasonText})`);
+      await loadData();
+    } catch (error) {
+      setPlayerError(err(error));
+    } finally {
+      setCancelling(false);
+    }
+  }, [cancelDetail, cancelReason, cancelling, loadData, updatePlayer, userId]);
+
   const advanceWorkoutStep = useCallback(async (current: PlayerState) => {
     if (current.phase === 'exercise' && userId) {
       const step = current.steps[current.stepIndex];
@@ -604,6 +826,7 @@ export default function WorkoutPage() {
       }
       setPlayerError('');
       if (step.restSeconds > 0) {
+        void playRestCue();
         updatePlayer({
           ...current,
           phase: 'rest',
@@ -621,13 +844,14 @@ export default function WorkoutPage() {
           await finishWorkout(current);
           return;
         }
+        const repBased = nextStep.reps > 0;
         updatePlayer({
           ...current,
           stepIndex: current.stepIndex + 1,
           phase: 'exercise',
           paused: false,
-          remainingSeconds: nextStep.workSeconds,
-          endsAt: Date.now() + nextStep.workSeconds * 1000,
+          remainingSeconds: repBased ? 0 : nextStep.workSeconds,
+          endsAt: repBased ? null : Date.now() + nextStep.workSeconds * 1000,
         });
         return;
       }
@@ -639,15 +863,16 @@ export default function WorkoutPage() {
       return;
     }
     const nextStep = current.steps[nextIndex];
+    const repBased = nextStep.reps > 0;
     updatePlayer({
       ...current,
       stepIndex: nextIndex,
       phase: 'exercise',
       paused: false,
-      remainingSeconds: nextStep.workSeconds,
-      endsAt: Date.now() + nextStep.workSeconds * 1000,
+      remainingSeconds: repBased ? 0 : nextStep.workSeconds,
+      endsAt: repBased ? null : Date.now() + nextStep.workSeconds * 1000,
     });
-  }, [finishWorkout, updatePlayer, userId]);
+  }, [finishWorkout, playRestCue, updatePlayer, userId]);
 
   useEffect(() => {
     if (!player || player.paused || player.endsAt === null) return;
@@ -672,7 +897,11 @@ export default function WorkoutPage() {
 
   const startWorkout = async (routine: WorkoutRoutine) => {
     if (!userId) return;
-    const steps = buildWorkoutSteps(routine, duration);
+    if (offlineCatalog || routine.exercises.some(item => item.exercise.id.startsWith('offline:'))) {
+      Alert.alert('Connect to start this workout', 'The offline exercise library is available for browsing. Connect to save workout sessions and progress.');
+      return;
+    }
+    const steps = buildWorkoutSteps(routine, duration, library);
     if (!steps.length) {
       Alert.alert('Routine has no exercises', 'Edit this routine and add at least one exercise before starting.');
       return;
@@ -688,6 +917,7 @@ export default function WorkoutPage() {
       if (error) throw error;
       const workoutSession = data as WorkoutSession;
       const firstStep = steps[0];
+      const repBased = firstStep.reps > 0;
       setPlayerError('');
       updatePlayer({
         session: workoutSession,
@@ -696,21 +926,35 @@ export default function WorkoutPage() {
         stepIndex: 0,
         phase: 'exercise',
         paused: false,
-        remainingSeconds: firstStep.workSeconds,
-        endsAt: deadlineAfter(firstStep.workSeconds),
+        remainingSeconds: repBased ? 0 : firstStep.workSeconds,
+        endsAt: repBased ? null : deadlineAfter(firstStep.workSeconds),
       });
     } catch (error) {
       Alert.alert('Could not start workout', err(error));
     }
   };
 
-  const manualNext = async () => {
+  const skipWorkoutStep = async () => {
     const current = playerRef.current;
     if (!current || transitionRef.current) return;
     transitionRef.current = true;
     setTransitioning(true);
     try {
-      await advanceWorkoutStep(current);
+      const nextIndex = current.stepIndex + 1;
+      if (nextIndex >= current.steps.length) {
+        await finishWorkout(current);
+        return;
+      }
+      const nextStep = current.steps[nextIndex];
+      const repBased = nextStep.reps > 0;
+      updatePlayer({
+        ...current,
+        stepIndex: nextIndex,
+        phase: 'exercise',
+        paused: false,
+        remainingSeconds: repBased ? 0 : nextStep.workSeconds,
+        endsAt: repBased ? null : Date.now() + nextStep.workSeconds * 1000,
+      });
     } catch (error) {
       setPlayerError(err(error));
     } finally {
@@ -731,14 +975,16 @@ export default function WorkoutPage() {
   const resumeWorkout = () => {
     const current = playerRef.current;
     if (!current) return;
+    const step = current.steps[current.stepIndex];
+    const repBased = current.phase === 'exercise' && Boolean(step && step.reps > 0);
     updatePlayer({
       ...current,
       paused: false,
-      endsAt: Date.now() + current.remainingSeconds * 1000,
+      endsAt: repBased ? null : Date.now() + current.remainingSeconds * 1000,
     });
   };
 
-  const openRoutineEditor = (routine?: WorkoutRoutine) => {
+  const openRoutineEditor = (routine?: WorkoutRoutine, exerciseToAdd?: Exercise) => {
     setEditingRoutine(routine ?? null);
     setRoutineDraft(routine ? {
       name: routine.name,
@@ -752,9 +998,16 @@ export default function WorkoutPage() {
     } : {
       name: '',
       difficulty: 'Beginner',
-      category: 'Full Body',
+      category: exerciseToAdd?.category ?? 'Full Body',
       duration_minutes: 10,
-      exercises: [],
+      exercises: exerciseToAdd ? [{
+        key: `${Date.now()}-${exerciseToAdd.slug}`,
+        exercise: exerciseToAdd,
+        sets: 2,
+        reps: exerciseToAdd.default_reps,
+        duration_seconds: exerciseToAdd.default_duration_seconds,
+        rest_seconds: 30,
+      }] : [],
     });
     setRoutineEditorVisible(true);
   };
@@ -814,28 +1067,11 @@ export default function WorkoutPage() {
     ]);
   };
 
-  const requestNotificationPermission = async () => {
-    if (Platform.OS !== 'web' || typeof Notification === 'undefined') {
-      setPermission('unsupported');
-      Alert.alert('Browser notifications unavailable', 'Schedules are saved, but this platform does not provide browser notifications.');
-      return false;
-    }
-    try {
-      const result = await Notification.requestPermission();
-      setPermission(result);
-      if (result !== 'granted') Alert.alert('Notifications not enabled', 'You can still save the schedule and view it here.');
-      return result === 'granted';
-    } catch (error) {
-      Alert.alert('Could not enable notifications', err(error));
-      return false;
-    }
-  };
-
   const openScheduleEditor = () => {
     setScheduleDraft({
       routineId: allRoutines[0]?.id ?? '',
-      frequency: 'daily',
-      weekday: manilaWeekday(),
+      frequency: 'weekly',
+      weekdays: [manilaWeekday()],
       time: '18:00',
       notifications: false,
     });
@@ -854,27 +1090,33 @@ export default function WorkoutPage() {
       return;
     }
     const timezone = 'Asia/Manila';
-    const nextReminder = nextScheduledWorkoutStart(
-      scheduleDraft.frequency,
-      scheduleDraft.frequency === 'weekly' ? scheduleDraft.weekday : null,
-      `${scheduleDraft.time}:00`,
-      timezone,
-    );
+    const selectedDays = scheduleDraft.frequency === 'daily'
+      ? [null]
+      : (scheduleDraft.weekdays.length ? scheduleDraft.weekdays : [manilaWeekday()]);
     setScheduleSaving(true);
     try {
-      const {error} = await supabase.from('workout_schedules').insert({
-        owner_id: userId,
-        plan_id: routine.planId,
-        routine_name: routine.name,
-        frequency: scheduleDraft.frequency,
-        weekday: scheduleDraft.frequency === 'weekly' ? scheduleDraft.weekday : null,
-        scheduled_time: `${scheduleDraft.time}:00`,
-        timezone,
-        reminder_enabled: true,
-        reminder_offset_minutes: 0,
-        browser_notifications: scheduleDraft.notifications && permission === 'granted',
-        next_reminder_at: nextReminder.toISOString(),
+      const rows = selectedDays.map(day => {
+        const nextReminder = nextScheduledWorkoutStart(
+          scheduleDraft.frequency,
+          day,
+          `${scheduleDraft.time}:00`,
+          timezone,
+        );
+        return {
+          owner_id: userId,
+          plan_id: routine.planId,
+          routine_name: routine.name,
+          frequency: scheduleDraft.frequency,
+          weekday: day,
+          scheduled_time: `${scheduleDraft.time}:00`,
+          timezone,
+          reminder_enabled: true,
+          reminder_offset_minutes: 0,
+          browser_notifications: false,
+          next_reminder_at: nextReminder.toISOString(),
+        };
       });
+      const {error} = await supabase.from('workout_schedules').insert(rows);
       if (error) throw error;
       setScheduleEditorVisible(false);
       await loadData();
@@ -947,21 +1189,26 @@ export default function WorkoutPage() {
     void startWorkout(routine);
   };
   const currentStep = player?.steps[player.stepIndex];
+  const workoutProgress = player
+    ? Math.min(100, Math.round(((player.stepIndex + (player.phase === 'rest' ? 1 : 0)) / player.steps.length) * 100))
+    : 0;
 
-  return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: t.bg}]}>
+  const pageContent = (
+    <>
       <View style={styles.page}>
-        <View style={styles.pageHeader}>
-          <View style={{flex: 1}}>
-            <Text style={[styles.eyebrow, {color: PURPLE}]}>SMARTROOM · MOVE AT HOME</Text>
-            <Text style={[styles.pageTitle, {color: t.text}]}>Workout</Text>
+        {!embedded ? (
+          <View style={styles.pageHeader}>
+            <View style={{flex: 1}}>
+              <Text style={[styles.eyebrow, {color: t.accent}]}>SMARTROOM · MOVE AT HOME</Text>
+              <Text style={[styles.pageTitle, {color: t.text}]}>Workout</Text>
+            </View>
+            <Pressable accessibilityLabel="Refresh workout dashboard" onPress={() => void loadData()} style={[styles.iconButton, {borderColor: t.line}]}>
+              <Ionicons name="refresh" size={20} color={t.text} />
+            </Pressable>
           </View>
-          <Pressable accessibilityLabel="Refresh workout dashboard" onPress={() => void loadData()} style={[styles.iconButton, {borderColor: t.line}]}>
-            <Ionicons name="refresh" size={20} color={t.text} />
-          </Pressable>
-        </View>
+        ) : null}
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.sectionTabs}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.sectionTabsScroll} contentContainerStyle={styles.sectionTabs}>
           {SECTION_LABELS.map(item => (
             <Chip key={item.id} label={item.label} active={section === item.id} onPress={() => setSection(item.id)} />
           ))}
@@ -969,9 +1216,11 @@ export default function WorkoutPage() {
 
         {loadError ? (
           <Card style={styles.errorCard}>
-            <Text style={{color: t.bad, fontWeight: '700'}}>Workout data could not be loaded</Text>
+            <Text style={{color: t.bad, fontWeight: '700'}}>
+              {offlineCatalog ? 'Offline exercise library' : 'Workout data could not be loaded'}
+            </Text>
             <Text style={[styles.mutedText, {color: t.muted}]}>{loadError}</Text>
-            <Text style={[styles.mutedText, {color: t.muted}]}>Apply supabase/013.sql in your Supabase project, then retry.</Text>
+            {!offlineCatalog ? <Text style={[styles.mutedText, {color: t.muted}]}>Apply supabase/013.sql and supabase/021.sql in your Supabase project, then retry.</Text> : null}
             <ActionButton label="Retry" icon="refresh" secondary onPress={() => void loadData()} />
           </Card>
         ) : null}
@@ -988,9 +1237,24 @@ export default function WorkoutPage() {
           </Pressable>
         ) : null}
 
-        <ScrollView contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="handled">
+        <ScrollView style={styles.pageScroll} contentContainerStyle={styles.pageContent} keyboardShouldPersistTaps="handled">
           {loading ? <ActivityIndicator color={PURPLE} style={{marginTop: 28}} /> : null}
-          {!loading && !loadError && section === 'discover' ? (
+          {!loading && (initialRoutineId || initialRoutineName) ? (
+            <Card>
+              <Text style={[styles.cardTitle, {color: t.text}]}>Scheduled workout</Text>
+              {requestedRoutine ? (
+                <RoutineCard
+                  routine={{...requestedRoutine, duration_minutes: duration}}
+                  onStart={() => startSelected(requestedRoutine)}
+                />
+              ) : (
+                <Text style={[styles.mutedText, {color: t.muted}]}>
+                  {initialRoutineName ?? 'This routine'} is not available in your current workout library.
+                </Text>
+              )}
+            </Card>
+          ) : null}
+          {!loading && (!loadError || offlineCatalog) && section === 'discover' ? (
             <>
               <Card style={styles.introCard}>
                 <View style={styles.introIcon}><Ionicons name="fitness" color="#FFFFFF" size={26} /></View>
@@ -999,6 +1263,17 @@ export default function WorkoutPage() {
                   <Text style={[styles.mutedText, {color: t.muted}]}>Bodyweight sessions with clear cues, rest timers, and beginner-friendly options.</Text>
                 </View>
               </Card>
+              <TextInput
+                value={search}
+                onChangeText={value => {
+                  setSearch(value);
+                  setSelectedExerciseSlug('');
+                }}
+                placeholder="Search exercises or muscles"
+                placeholderTextColor={t.muted}
+                accessibilityLabel="Search workouts and exercises"
+                style={[styles.searchField, {backgroundColor: t.soft, borderColor: t.line, color: t.text}]}
+              />
               <Text style={[styles.sectionTitle, {color: t.text}]}>Choose your level</Text>
               <View style={styles.chipRow}>
                 {WORKOUT_DIFFICULTIES.map(value => <Chip key={value} label={value} active={difficulty === value} onPress={() => setDifficulty(value)} />)}
@@ -1010,13 +1285,62 @@ export default function WorkoutPage() {
               <Text style={[styles.sectionTitle, {color: t.text}]}>Workout category</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
                 <Chip label="All" active={category === 'All'} onPress={() => setCategory('All')} />
-                {WORKOUT_CATEGORIES.map(value => <Chip key={value} label={value} active={category === value} onPress={() => setCategory(value)} />)}
+                {WORKOUT_CATEGORIES.map(value => <Chip key={value} label={value} active={category === value} onPress={() => {
+                  setCategory(value);
+                  setSelectedExerciseSlug('');
+                }} />)}
               </ScrollView>
               {visibleTemplates.length === 0 ? (
-                <Card><Text style={[styles.mutedText, {color: t.muted}]}>No workouts available. Check that the workout exercise catalog has been installed.</Text></Card>
+                <Card><Text style={[styles.mutedText, {color: t.muted}]}>No routines match these filters.</Text></Card>
               ) : visibleTemplates.map(routine => (
                 <RoutineCard key={routine.id} routine={{...routine, duration_minutes: duration}} onStart={() => startSelected(routine)} />
               ))}
+              <View style={styles.sectionHeading}>
+                <View style={{flex: 1, gap: 3}}>
+                  <Text style={[styles.sectionTitle, {color: t.text}]}>Exercise library</Text>
+                  <Text style={[styles.mutedText, {color: t.muted}]}>Tap an exercise for its animated movement guide.</Text>
+                </View>
+                <Text style={[styles.mutedText, {color: t.muted}]}>{visibleExercises.length}</Text>
+              </View>
+              {visibleExercises.length === 0 ? (
+                <Card><Text style={[styles.mutedText, {color: t.muted}]}>No exercises match these filters.</Text></Card>
+              ) : visibleExercises.map(exercise => {
+                const expanded = selectedExerciseSlug === exercise.slug;
+                return (
+                  <Card key={exercise.slug} style={styles.libraryCard}>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{expanded}}
+                      onPress={() => setSelectedExerciseSlug(expanded ? '' : exercise.slug)}
+                      style={styles.libraryHeading}
+                    >
+                      <View style={{flex: 1, gap: 3}}>
+                        <Text style={[styles.exerciseName, {color: t.text}]}>{exercise.name}</Text>
+                        <Text style={[styles.mutedText, {color: t.muted}]}>
+                          {exercise.category} · {(exercise.primary_muscles ?? []).join(', ') || 'Bodyweight'}
+                        </Text>
+                      </View>
+                      <Ionicons name={expanded ? 'chevron-up' : 'chevron-down'} size={19} color={t.muted} />
+                    </Pressable>
+                    {expanded ? (
+                      <>
+                        <WorkoutDemo exercise={exercise} />
+                        <Text style={[styles.mutedText, {color: t.text}]}>{exercise.instructions}</Text>
+                        <Text style={[styles.mutedText, {color: t.muted}]}>
+                          Equipment: {exercise.equipment?.length ? exercise.equipment.join(', ') : 'None'}
+                        </Text>
+                        <Text style={[styles.safetyText, {color: t.warn}]}>Safety: {exercise.safety_instructions}</Text>
+                        {!offlineCatalog ? (
+                          <ActionButton label="Add to custom routine" icon="add"
+                            onPress={() => openRoutineEditor(undefined, exercise)} />
+                        ) : (
+                          <Text style={[styles.mutedText, {color: t.muted}]}>Connect to add this exercise to a saved routine.</Text>
+                        )}
+                      </>
+                    ) : null}
+                  </Card>
+                );
+              })}
               <Card style={styles.safetyCard}>
                 <Text style={[styles.sectionTitle, {color: t.text}]}>Move safely</Text>
                 <Text style={[styles.mutedText, {color: t.muted}]}>Warm up gently, use a clear non-slip space, and choose the easier modification when needed. Stop for pain, dizziness, or unusual shortness of breath.</Text>
@@ -1113,15 +1437,6 @@ export default function WorkoutPage() {
 
           {!loading && !loadError && section === 'schedule' ? (
             <>
-              <Card style={styles.safetyCard}>
-                <Text style={[styles.sectionTitle, {color: t.text}]}>Workout reminders</Text>
-                <Text style={[styles.mutedText, {color: t.muted}]}>
-                  Browser notifications are checked only while SmartRoom is open in this browser. Reminders are not delivered after the app is closed.
-                </Text>
-                <Text style={[styles.mutedText, {color: t.muted}]}>
-                  {permission === 'granted' ? 'Browser notifications are enabled.' : permission === 'unsupported' ? 'This platform does not support browser notifications.' : 'Enable browser notification permission when creating a reminder.'}
-                </Text>
-              </Card>
               <View style={styles.sectionHeading}>
                 <View style={{flex: 1}}>
                   <Text style={[styles.sectionTitle, {color: t.text}]}>Your schedule</Text>
@@ -1130,9 +1445,9 @@ export default function WorkoutPage() {
               </View>
               {schedules.length === 0 ? (
                 <Card style={styles.emptyState}>
-                  <Ionicons name="calendar-outline" size={30} color={PURPLE} />
-                  <Text style={[styles.cardTitle, {color: t.text}]}>No workout reminders</Text>
-                  <Text style={[styles.mutedText, {color: t.muted, textAlign: 'center'}]}>Choose a routine and schedule it daily or on a weekday.</Text>
+                  <Ionicons name="calendar-outline" size={30} color={t.accent} />
+                  <Text style={[styles.cardTitle, {color: t.text}]}>No workout schedules</Text>
+                  <Text style={[styles.mutedText, {color: t.muted, textAlign: 'center'}]}>Choose a routine and pick a day and time.</Text>
                 </Card>
               ) : schedules.map(schedule => (
                 <Card key={schedule.id}>
@@ -1150,16 +1465,13 @@ export default function WorkoutPage() {
                     <Switch
                       value={schedule.enabled}
                       onValueChange={() => void toggleSchedule(schedule)}
-                      trackColor={{false: t.line, true: `${PURPLE}88`}}
-                      thumbColor={schedule.enabled ? PURPLE : t.muted}
+                      trackColor={{false: t.line, true: withAlpha(t.accent, 0.5)}}
+                      thumbColor={schedule.enabled ? t.accent : t.muted}
                     />
                     <Pressable accessibilityLabel="Delete workout schedule" onPress={() => deleteSchedule(schedule)}>
                       <Ionicons name="trash-outline" size={19} color={t.muted} />
                     </Pressable>
                   </View>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>
-                    {schedule.browser_notifications ? 'Browser notification requested' : 'Saved in SmartRoom only'}
-                  </Text>
                 </Card>
               ))}
             </>
@@ -1196,56 +1508,39 @@ export default function WorkoutPage() {
                     onPress={() => setScheduleDraft(current => ({...current, routineId: routine.id}))} />
                 ))}
               </View>
-              <Text style={[styles.fieldLabel, {color: t.muted}]}>REPEAT</Text>
+              <Text style={[styles.fieldLabel, {color: t.muted}]}>DAYS OF WEEK (SELECT MULTIPLE)</Text>
               <View style={styles.chipRow}>
-                <Chip label="Every day" active={scheduleDraft.frequency === 'daily'}
-                  onPress={() => setScheduleDraft(current => ({...current, frequency: 'daily'}))} />
-                <Chip label="Weekly" active={scheduleDraft.frequency === 'weekly'}
-                  onPress={() => setScheduleDraft(current => ({...current, frequency: 'weekly'}))} />
-              </View>
-              {scheduleDraft.frequency === 'weekly' ? (
-                <>
-                  <Text style={[styles.fieldLabel, {color: t.muted}]}>DAY</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chipRow}>
-                    {WEEKDAYS.map((day, index) => <Chip key={day} label={day.slice(0, 3)} active={scheduleDraft.weekday === index}
-                      onPress={() => setScheduleDraft(current => ({...current, weekday: index}))} />)}
-                  </ScrollView>
-                </>
-              ) : null}
-              <Text style={[styles.fieldLabel, {color: t.muted}]}>ASIA/MANILA TIME · 24-HOUR FORMAT</Text>
-              <TextInput
-                value={scheduleDraft.time}
-                onChangeText={time => setScheduleDraft(current => ({...current, time: time.slice(0, 5)}))}
-                placeholder="18:00"
-                placeholderTextColor={t.muted}
-                keyboardType="numbers-and-punctuation"
-                maxLength={5}
-                style={[styles.field, {backgroundColor: t.soft, borderColor: t.line, color: t.text, maxWidth: 150}]}
-              />
-              <Card style={styles.notificationSetting}>
-                <View style={{flex: 1, gap: 4}}>
-                  <Text style={[styles.exerciseName, {color: t.text}]}>Browser notification</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>Requires permission and SmartRoom open in this browser.</Text>
-                </View>
-                <Switch
-                  value={scheduleDraft.notifications}
-                  disabled={Platform.OS !== 'web' || typeof Notification === 'undefined'}
-                  onValueChange={async value => {
-                    if (!value) {
-                      setScheduleDraft(current => ({...current, notifications: false}));
-                      return;
-                    }
-                    if (await requestNotificationPermission()) {
-                      setScheduleDraft(current => ({...current, notifications: true}));
-                    }
-                  }}
-                  trackColor={{false: t.line, true: `${PURPLE}88`}}
-                  thumbColor={scheduleDraft.notifications ? PURPLE : t.muted}
+                {WEEKDAYS.map((day, index) => {
+                  const selected = scheduleDraft.frequency === 'weekly' && scheduleDraft.weekdays.includes(index);
+                  return (
+                    <Chip
+                      key={day}
+                      label={day.slice(0, 3)}
+                      active={selected}
+                      onPress={() => setScheduleDraft(current => {
+                        if (current.frequency === 'daily') {
+                          return {...current, frequency: 'weekly', weekdays: [index]};
+                        }
+                        const exists = current.weekdays.includes(index);
+                        const next = exists
+                          ? current.weekdays.filter(d => d !== index)
+                          : [...current.weekdays, index].sort((a, b) => a - b);
+                        return {...current, weekdays: next.length ? next : [index]};
+                      })}
+                    />
+                  );
+                })}
+                <Chip
+                  label="Every day"
+                  active={scheduleDraft.frequency === 'daily'}
+                  onPress={() => setScheduleDraft(current => ({...current, frequency: 'daily'}))}
                 />
-              </Card>
-              <Text style={[styles.mutedText, {color: t.muted}]}>
-                Notifications cannot be delivered while the application is closed; no background notification service is configured.
-              </Text>
+              </View>
+              <Text style={[styles.fieldLabel, {color: t.muted}]}>TIME (ASIA/MANILA)</Text>
+              <ScrollTimePicker
+                value={scheduleDraft.time}
+                onChange={time => setScheduleDraft(current => ({...current, time}))}
+              />
             </ScrollView>
             <View style={[styles.modalFooter, {borderColor: t.line}]}>
               <ActionButton label={scheduleSaving ? 'Saving…' : 'Save schedule'} icon="checkmark"
@@ -1266,28 +1561,48 @@ export default function WorkoutPage() {
                 <Text style={[styles.mutedText, {color: t.muted, flex: 1, textAlign: 'center'}]}>
                   {player.session.routine_name} · {player.stepIndex + 1}/{player.steps.length}
                 </Text>
-                <Pressable accessibilityLabel="Finish workout" onPress={() => Alert.alert('Finish workout?', 'Save this session to your workout history?', [
-                  {text: 'Keep going', style: 'cancel'},
-                  {text: 'Finish', onPress: () => void finishWorkout(player)},
-                ])}>
-                  <Text style={{color: t.bad, fontWeight: '700'}}>Finish</Text>
+                <Pressable
+                  accessibilityLabel="Cancel workout"
+                  onPress={() => {
+                    pauseWorkout();
+                    setCancelReason('');
+                    setCancelDetail('');
+                    setCancelVisible(true);
+                  }}
+                >
+                  <Text style={{color: t.bad, fontWeight: '700'}}>Cancel</Text>
                 </Pressable>
               </View>
+              <View accessibilityLabel={`Workout progress ${workoutProgress}%`} style={[styles.progressTrack, {backgroundColor: t.soft}]}>
+                <View style={[styles.progressBar, {width: `${workoutProgress}%`, backgroundColor: t.accent}]} />
+              </View>
               <ScrollView contentContainerStyle={styles.playerScroll}>
-                <View style={[styles.phasePill, {backgroundColor: `${PURPLE}22`}]}>
-                  <Text style={{color: PURPLE, fontWeight: '800', letterSpacing: 1}}>
-                    {player.phase === 'rest' ? 'REST' : 'WORK'}
+                <View style={[styles.phasePill, {backgroundColor: withAlpha(t.accent, 0.16)}]}>
+                  <Text style={{color: t.accent, fontWeight: '800', letterSpacing: 1}}>
+                    {player.phase === 'rest' ? 'REST' : currentStep.isWarmup ? 'WARM-UP' : 'WORK'}
                   </Text>
                 </View>
                 <Text style={[styles.playerExerciseName, {color: t.text}]}>
                   {player.phase === 'rest' ? 'Take a breather' : currentStep.exercise.name}
                 </Text>
+                {player.phase === 'exercise' && currentStep.exercise.primary_muscles?.length ? (
+                  <Text style={[styles.playerSet, {color: t.muted}]}>
+                    Targets: {currentStep.exercise.primary_muscles.join(', ')}
+                  </Text>
+                ) : null}
                 <Text style={[styles.playerSet, {color: t.muted}]}>
                   {player.phase === 'rest'
                     ? `Next: ${player.steps[player.stepIndex + 1]?.exercise.name ?? 'Finish'}`
-                    : `Set ${currentStep.setNumber} of ${currentStep.setCount}${currentStep.reps ? ` · ${currentStep.reps} reps` : ''}`}
+                    : currentStep.isWarmup
+                      ? 'Warm-up · 30 seconds'
+                      : `Set ${currentStep.setNumber} of ${currentStep.setCount}${currentStep.reps ? ` · ${currentStep.reps} reps` : ''}`}
                 </Text>
-                <Text style={[styles.timerText, {color: PURPLE}]}>{formatWorkoutTime(player.remainingSeconds)}</Text>
+                {player.phase === 'exercise' ? <WorkoutDemo exercise={currentStep.exercise} large /> : null}
+                {player.phase === 'exercise' && currentStep.reps > 0 ? (
+                  <Text style={[styles.timerText, {color: t.accent}]}>{currentStep.reps} reps</Text>
+                ) : (
+                  <Text style={[styles.timerText, {color: t.accent}]}>{formatWorkoutTime(player.remainingSeconds)}</Text>
+                )}
                 {player.phase === 'exercise' ? (
                   <Card style={styles.instructionCard}>
                     <Text style={[styles.instructions, {color: t.text}]}>{currentStep.exercise.instructions}</Text>
@@ -1305,19 +1620,86 @@ export default function WorkoutPage() {
                 ) : null}
               </ScrollView>
               <View style={styles.playerControls}>
-                {player.paused ? (
-                  <ActionButton label="Resume" icon="play" onPress={resumeWorkout} />
+                {player.phase === 'exercise' && currentStep.reps > 0 ? (
+                  <ActionButton
+                    label="Next"
+                    icon="arrow-forward"
+                    disabled={transitioning}
+                    onPress={() => {
+                      if (transitionRef.current) return;
+                      transitionRef.current = true;
+                      setTransitioning(true);
+                      void advanceWorkoutStep(player)
+                        .catch(error => setPlayerError(err(error)))
+                        .finally(() => {
+                          transitionRef.current = false;
+                          setTransitioning(false);
+                        });
+                    }}
+                  />
                 ) : (
-                  <ActionButton label="Pause" icon="pause" secondary onPress={pauseWorkout} />
+                  <>
+                    {player.paused ? (
+                      <ActionButton label="Resume" icon="play" onPress={resumeWorkout} />
+                    ) : (
+                      <ActionButton label="Pause" icon="pause" secondary onPress={pauseWorkout} />
+                    )}
+                    <ActionButton label="Skip" icon="play-skip-forward" onPress={() => void skipWorkoutStep()} disabled={transitioning} />
+                  </>
                 )}
-                <ActionButton label="Next" icon="play-skip-forward" onPress={() => void manualNext()} disabled={transitioning} />
               </View>
             </View>
           ) : null}
         </SafeAreaView>
       </Modal>
-    </SafeAreaView>
+
+      <Modal visible={cancelVisible} transparent animationType="fade" onRequestClose={() => setCancelVisible(false)}>
+        <View style={styles.cancelBackdrop}>
+          <View style={[styles.cancelCard, cardSurfaceStyle(t, 18), {backgroundColor: t.soft}]}>
+            <Text style={[styles.cardTitle, {color: t.text}]}>Cancel workout?</Text>
+            <Text style={[styles.mutedText, {color: t.muted}]}>
+              Are you sure you want to stop? Please select or enter your reason.
+            </Text>
+            <View style={styles.chipRow}>
+              {(['Too tired', 'Out of time', 'Too difficult', 'Discomfort / pain', 'Other'] as const).map(reason => (
+                <Chip
+                  key={reason}
+                  label={reason}
+                  active={cancelReason === reason}
+                  onPress={() => setCancelReason(reason)}
+                />
+              ))}
+            </View>
+            <TextInput
+              value={cancelDetail}
+              onChangeText={setCancelDetail}
+              placeholder="Reason details (optional)"
+              placeholderTextColor={t.muted}
+              maxLength={200}
+              style={[styles.field, {backgroundColor: t.bg, borderColor: t.line, color: t.text}]}
+            />
+            <View style={styles.cancelActions}>
+              <ActionButton
+                label="Keep going"
+                secondary
+                onPress={() => {
+                  setCancelVisible(false);
+                  resumeWorkout();
+                }}
+              />
+              <ActionButton
+                label={cancelling ? 'Cancelling…' : 'Confirm cancel'}
+                disabled={cancelling || (!cancelReason && !cancelDetail.trim())}
+                onPress={() => void cancelWorkout()}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
   );
+  if (embedded) return <View style={[styles.screen, {backgroundColor: screenBg}]}>{pageContent}</View>;
+  return <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg}]}>{pageContent}</SafeAreaView>;
 }
 
 const styles = StyleSheet.create({
@@ -1327,8 +1709,10 @@ const styles = StyleSheet.create({
   eyebrow: {fontSize: 11, letterSpacing: 1.1, fontWeight: '700', marginBottom: 4},
   pageTitle: {fontSize: 30, fontWeight: '800'},
   iconButton: {width: 42, height: 42, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center'},
+  sectionTabsScroll: {flexGrow: 0},
   sectionTabs: {gap: 8, paddingVertical: 10},
-  pageContent: {gap: 12, paddingTop: 4, paddingBottom: 108},
+  pageScroll: {flex: 1, width: '100%'},
+  pageContent: {flexGrow: 1, gap: 12, paddingTop: 4, paddingBottom: 108},
   card: {borderWidth: 1, borderRadius: 16, padding: 15, gap: 11},
   introCard: {flexDirection: 'row', alignItems: 'center', gap: 13},
   introIcon: {width: 42, height: 42, borderRadius: 14, backgroundColor: PURPLE, alignItems: 'center', justifyContent: 'center'},
@@ -1346,8 +1730,8 @@ const styles = StyleSheet.create({
   secondaryButton: {borderWidth: 1},
   sectionHeading: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 4},
   emptyState: {alignItems: 'center', paddingVertical: 26, gap: 10},
-  statsGrid: {flexDirection: 'row', gap: 8},
-  statCard: {flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'center', minHeight: 105, paddingHorizontal: 6},
+  statsGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
+  statCard: {flexGrow: 1, flexBasis: '45%', minWidth: 125, alignItems: 'center', justifyContent: 'center', minHeight: 105, paddingHorizontal: 8},
   statValue: {fontSize: 27, fontWeight: '800'},
   chart: {height: 166, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-around', gap: 5, paddingTop: 10},
   chartColumn: {flex: 1, height: '100%', alignItems: 'center', justifyContent: 'flex-end', gap: 5},
@@ -1355,6 +1739,9 @@ const styles = StyleSheet.create({
   chartBarTrack: {width: '70%', height: 112, borderRadius: 7, justifyContent: 'flex-end', overflow: 'hidden'},
   chartBar: {width: '100%', borderRadius: 7, minHeight: 3},
   chartDay: {fontSize: 10},
+  searchField: {minHeight: 46, borderWidth: 1, borderRadius: 12, paddingHorizontal: 13, fontSize: 14},
+  libraryCard: {gap: 10},
+  libraryHeading: {flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 42},
   historyRow: {flexDirection: 'row', alignItems: 'center'},
   safetyCard: {marginTop: 3},
   errorCard: {borderColor: '#EF4444'},
@@ -1383,6 +1770,8 @@ const styles = StyleSheet.create({
   playerScreen: {flex: 1},
   playerContent: {flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center'},
   playerHeader: {minHeight: 54, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth},
+  progressTrack: {height: 4, marginHorizontal: 18, marginTop: 10, borderRadius: 3, overflow: 'hidden'},
+  progressBar: {height: '100%', borderRadius: 3},
   playerScroll: {flexGrow: 1, paddingHorizontal: 22, paddingVertical: 25, alignItems: 'center', justifyContent: 'center', gap: 15},
   phasePill: {borderRadius: 18, paddingHorizontal: 16, paddingVertical: 8},
   playerExerciseName: {fontSize: 28, fontWeight: '800', textAlign: 'center'},
@@ -1391,4 +1780,13 @@ const styles = StyleSheet.create({
   instructionCard: {width: '100%', gap: 12, marginTop: 6},
   instructions: {fontSize: 16, lineHeight: 23, fontWeight: '600'},
   playerControls: {paddingHorizontal: 18, paddingVertical: 14, paddingBottom: 24, flexDirection: 'row', justifyContent: 'center', gap: 10},
+  cancelBackdrop: {flex: 1, backgroundColor: '#00000099', justifyContent: 'center', alignItems: 'center', padding: 20},
+  cancelCard: {width: '100%', maxWidth: 420, padding: 18, gap: 12},
+  cancelActions: {flexDirection: 'row', gap: 10, marginTop: 4},
+  timePickerCard: {borderWidth: 1, borderRadius: 16, padding: 12, gap: 10},
+  timePickerValue: {fontSize: 16, fontWeight: '800', textAlign: 'center'},
+  timePickerColumns: {flexDirection: 'row', gap: 8, height: 150},
+  timeCol: {flex: 1},
+  timePeriodCol: {width: 66, justifyContent: 'center', gap: 8},
+  timeOption: {paddingVertical: 8, borderRadius: 10, alignItems: 'center', justifyContent: 'center'},
 });

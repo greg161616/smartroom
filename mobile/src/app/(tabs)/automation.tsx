@@ -1,0 +1,903 @@
+import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import {
+  ActivityIndicator,
+  Alert,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import {Ionicons} from '@expo/vector-icons';
+import {SafeAreaView} from 'react-native-safe-area-context';
+import {isRunningInExpoGo} from 'expo';
+import * as Notifications from 'expo-notifications';
+import {AndroidImportance} from 'expo-notifications';
+import {useRouter} from 'expo-router';
+import {useAuth} from '../../contexts/AppContext';
+import {cardSurfaceStyle, err, useTheme, withAlpha} from '../../components/ui';
+import {supabase} from '../../lib/supabase';
+import {manilaDateTime, parseManila} from '../../lib/automation';
+import {activateNotificationSound} from '../../lib/notificationSound';
+import {
+  addDateDays,
+  dateKeyForInstant,
+  eventOccurrenceOnDate,
+  nextWorkoutOccurrence,
+  type CalendarEvent,
+  type WorkoutCalendarSchedule,
+} from '../../lib/calendarModel';
+import {cutoffForDate, type CutoffFrequency} from '../../lib/salaryModel';
+
+type Recurrence = 'one_time' | 'daily' | 'weekly' | 'monthly';
+type AutomationRow = {
+  id: string;
+  title: string;
+  body: string;
+  schedule_at: string;
+  next_run_at: string | null;
+  recurrence: Recurrence;
+  recurrence_interval: number;
+  enabled: boolean;
+  status: 'active' | 'completed' | 'failed' | 'cancelled';
+  created_at: string;
+};
+type NotificationRow = {
+  id: string;
+  title: string;
+  body: string;
+  status: 'active' | 'snoozed' | 'completed' | 'dismissed' | 'failed';
+  source_type: string;
+  data: Record<string, unknown>;
+  read_at: string | null;
+  created_at: string;
+  delivery_error?: string | null;
+};
+type NotificationPreferences = {
+  browser_notifications: boolean;
+  sound_enabled: boolean;
+  attendance_weekdays: number[];
+  time_in_reminder_time: string;
+  time_out_reminder_time: string;
+  missing_attendance_reminder_time: string;
+  salary_cutoff_enabled: boolean;
+  salary_lead_days: string;
+  salary_reminder_time: string;
+};
+type UpcomingReminder = {id: string; title: string; time: number; source: string};
+
+const PURPLE = '#A855F7';
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+type RecentWorkout = {
+  id: string;
+  routine_name: string;
+  started_at: string;
+  duration_seconds: number;
+};
+const DEFAULT_PREFERENCES: NotificationPreferences = {
+  browser_notifications: false,
+  sound_enabled: false,
+  attendance_weekdays: [],
+  time_in_reminder_time: '',
+  time_out_reminder_time: '',
+  missing_attendance_reminder_time: '',
+  salary_cutoff_enabled: false,
+  salary_lead_days: '1',
+  salary_reminder_time: '09:00',
+};
+
+function localDateTime(timestamp: string) {
+  const value = manilaDateTime(Date.parse(timestamp));
+  return {date: value.slice(0, 10), time: value.slice(11)};
+}
+
+function formattedTime(timestamp: number) {
+  return new Intl.DateTimeFormat(undefined, {
+    timeZone: 'Asia/Manila',
+    dateStyle: 'medium',
+    timeStyle: 'short',
+  }).format(timestamp);
+}
+
+function getNextEvent(event: CalendarEvent, after: number) {
+  const baseDate = dateKeyForInstant(event.start_at);
+  const today = dateKeyForInstant(after);
+  const first = event.recurrence === 'none' || today < baseDate ? baseDate : today;
+  for (let offset = 0; offset <= 14; offset += 1) {
+    const date = addDateDays(first, offset);
+    const occurrence = eventOccurrenceOnDate(event, date);
+    if (occurrence && Date.parse(occurrence.endAt) > after) return occurrence;
+  }
+  return null;
+}
+
+function getNextAttendanceReminder(now: number, days: number[], time: string) {
+  if (!time || !days.length) return null;
+  const today = dateKeyForInstant(now);
+  for (let offset = 0; offset <= 7; offset += 1) {
+    const date = addDateDays(today, offset);
+    const [year, month, day] = date.split('-').map(Number);
+    if (!days.includes(new Date(Date.UTC(year, month - 1, day)).getUTCDay())) continue;
+    const iso = parseManila(`${date} ${time.slice(0, 5)}`);
+    if (iso && Date.parse(iso) > now) return Date.parse(iso);
+  }
+  return null;
+}
+
+function ActionButton({
+  label,
+  onPress,
+  secondary = false,
+  disabled = false,
+}: {
+  label: string;
+  onPress: () => void;
+  secondary?: boolean;
+  disabled?: boolean;
+}) {
+  const t = useTheme();
+  return (
+    <Pressable
+      accessibilityRole="button"
+      disabled={disabled}
+      onPress={onPress}
+      style={{
+        minHeight: 42,
+        paddingHorizontal: 13,
+        paddingVertical: 10,
+        borderRadius: 11,
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: secondary ? t.soft : withAlpha(t.accent, 0.16),
+        borderColor: secondary ? t.line : withAlpha(t.accent, 0.45),
+        borderWidth: 1,
+        opacity: disabled ? 0.45 : 1,
+      }}
+    >
+      <Text style={{color: secondary ? t.text : t.accent, fontWeight: '700', fontSize: 13}}>{label}</Text>
+    </Pressable>
+  );
+}
+
+function Field({
+  value,
+  onChangeText,
+  label,
+  placeholder,
+  multiline = false,
+  keyboardType = 'default',
+}: {
+  value: string;
+  onChangeText: (value: string) => void;
+  label: string;
+  placeholder?: string;
+  multiline?: boolean;
+  keyboardType?: 'default' | 'numeric';
+}) {
+  const t = useTheme();
+  return (
+    <View style={{gap: 6}}>
+      <Text style={{color: t.muted, fontSize: 12, fontWeight: '600'}}>{label}</Text>
+      <TextInput
+        accessibilityLabel={label}
+        value={value}
+        onChangeText={onChangeText}
+        placeholder={placeholder ?? label}
+        placeholderTextColor={t.muted}
+        keyboardType={keyboardType}
+        multiline={multiline}
+        maxLength={multiline ? 1000 : 120}
+        style={{
+          color: t.text,
+          backgroundColor: t.soft,
+          borderColor: t.line,
+          borderWidth: 1,
+          borderRadius: 11,
+          padding: 12,
+          minHeight: multiline ? 82 : 44,
+          textAlignVertical: multiline ? 'top' : 'center',
+        }}
+      />
+    </View>
+  );
+}
+
+export default function AutomationPage({embedded = false}: {embedded?: boolean} = {}) {
+  const t = useTheme();
+  const router = useRouter();
+  const {session, background} = useAuth();
+  const userId = session?.user.id;
+  const [automations, setAutomations] = useState<AutomationRow[]>([]);
+  const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [failedDeliveryCount, setFailedDeliveryCount] = useState(0);
+  const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);
+  const [upcoming, setUpcoming] = useState<UpcomingReminder[]>([]);
+  const [recentWorkouts, setRecentWorkouts] = useState<RecentWorkout[]>([]);
+  const [sourceCounts, setSourceCounts] = useState({calendar: 0, workout: 0});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  const [editorVisible, setEditorVisible] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<'all' | 'unread' | 'active' | 'completed' | 'failed'>('all');
+  const [draft, setDraft] = useState({
+    title: '',
+    body: '',
+    date: '',
+    time: '09:00',
+    recurrence: 'one_time' as Recurrence,
+    interval: '1',
+  });
+
+  const loadData = useCallback(async () => {
+    if (!userId) return;
+    setLoading(true);
+    setError('');
+    try {
+      const [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult, recentWorkoutResult] =
+        await Promise.all([
+          supabase.from('automations').select('*').eq('owner_id', userId).order('next_run_at', {ascending: true}),
+          supabase.from('notifications').select('*').eq('owner_id', userId).order('created_at', {ascending: false}).limit(150),
+          supabase.from('notification_preferences').select('*').eq('user_id', userId).maybeSingle(),
+          supabase.from('event_reminders').select('id,event_id,offset_minutes,enabled').eq('owner_id', userId).eq('enabled', true),
+          supabase.from('workout_schedules')
+            .select('id,owner_id,plan_id,routine_name,frequency,weekday,scheduled_time,timezone,enabled,reminder_enabled,reminder_offset_minutes,browser_notifications,next_reminder_at,created_at')
+            .eq('owner_id', userId).eq('enabled', true).eq('reminder_enabled', true),
+          supabase.from('notification_deliveries')
+            .select('notification_id,error').eq('owner_id', userId).eq('status', 'failed'),
+          supabase.from('salary_settings')
+            .select('cutoff_frequency,cutoff_anchor')
+            .eq('owner_id', userId).maybeSingle(),
+          supabase.from('workout_sessions')
+            .select('id,routine_name,started_at,duration_seconds')
+            .eq('owner_id', userId).eq('status', 'completed')
+            .order('started_at', {ascending: false}).limit(5),
+        ]);
+      for (const result of [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult, recentWorkoutResult]) {
+        if (result.error) throw result.error;
+      }
+      setRecentWorkouts((recentWorkoutResult.data ?? []) as RecentWorkout[]);
+
+      const automationRows = (automationResult.data ?? []) as AutomationRow[];
+      const failedDeliveries = (deliveryResult.data ?? []) as {notification_id: string; error: string | null}[];
+      const failedByNotification = new Map(failedDeliveries.map(item => [item.notification_id, item.error]));
+      const notificationRows = ((notificationResult.data ?? []) as NotificationRow[]).map(item => ({
+        ...item,
+        delivery_error: failedByNotification.get(item.id) ?? null,
+      }));
+      setAutomations(automationRows);
+      setNotifications(notificationRows);
+      setFailedDeliveryCount(new Set(failedDeliveries.map(item => item.notification_id)).size);
+      if (preferenceResult.data) {
+        const row = preferenceResult.data as Record<string, unknown>;
+        setPreferences({
+          browser_notifications: row.browser_notifications === true,
+          sound_enabled: row.sound_enabled === true,
+          attendance_weekdays: Array.isArray(row.attendance_weekdays)
+            ? row.attendance_weekdays.filter((value): value is number => typeof value === 'number')
+            : [],
+          time_in_reminder_time: typeof row.time_in_reminder_time === 'string' ? row.time_in_reminder_time.slice(0, 5) : '',
+          time_out_reminder_time: typeof row.time_out_reminder_time === 'string' ? row.time_out_reminder_time.slice(0, 5) : '',
+          missing_attendance_reminder_time: typeof row.missing_attendance_reminder_time === 'string'
+            ? row.missing_attendance_reminder_time.slice(0, 5)
+            : '',
+          salary_cutoff_enabled: row.salary_cutoff_enabled === true,
+          salary_lead_days: String(row.salary_lead_days ?? 1),
+          salary_reminder_time: typeof row.salary_reminder_time === 'string' ? row.salary_reminder_time.slice(0, 5) : '09:00',
+        });
+      } else {
+        setPreferences(DEFAULT_PREFERENCES);
+      }
+
+      const reminders = eventReminderResult.data ?? [];
+      const eventsById = new Map<string, CalendarEvent>();
+      if (reminders.length) {
+        const {data: eventData, error: eventError} = await supabase.from('calendar_events')
+          .select('*').eq('owner_id', userId).in('id', reminders.map(item => item.event_id));
+        if (eventError) throw eventError;
+        for (const event of (eventData ?? []) as CalendarEvent[]) eventsById.set(event.id, event);
+      }
+
+      const now = Date.now();
+      const sources: UpcomingReminder[] = [];
+      for (const reminder of reminders) {
+        const event = eventsById.get(reminder.event_id);
+        if (!event) continue;
+        const occurrence = getNextEvent(event, now);
+        if (!occurrence) continue;
+        const start = Date.parse(occurrence.startAt);
+        sources.push({
+          id: `event:${reminder.id}`,
+          title: event.title,
+          source: 'Calendar',
+          time: Math.max(now, start - reminder.offset_minutes * 60_000),
+        });
+      }
+      for (const schedule of (workoutResult.data ?? []) as WorkoutCalendarSchedule[]) {
+        const occurrence = nextWorkoutOccurrence(schedule, new Date(now));
+        sources.push({
+          id: `workout:${schedule.id}`,
+          title: schedule.routine_name,
+          source: 'Workout',
+          time: Math.max(now, occurrence.getTime() - schedule.reminder_offset_minutes * 60_000),
+        });
+      }
+      const preferenceRow = preferenceResult.data as Record<string, unknown> | null;
+      if (preferenceRow) {
+        const weekdays = Array.isArray(preferenceRow.attendance_weekdays)
+          ? preferenceRow.attendance_weekdays.filter((value): value is number => typeof value === 'number')
+          : [];
+        const attendanceTimes: [string, string][] = [
+          ['Time-in reminder', String(preferenceRow.time_in_reminder_time ?? '')],
+          ['Time-out reminder', String(preferenceRow.time_out_reminder_time ?? '')],
+          ['Missing attendance alert', String(preferenceRow.missing_attendance_reminder_time ?? '')],
+        ];
+        for (const [title, time] of attendanceTimes) {
+          const next = getNextAttendanceReminder(now, weekdays, time);
+          if (next !== null) sources.push({id: `attendance:${title}`, title, source: 'Attendance', time: next});
+        }
+        if (preferenceRow.salary_cutoff_enabled === true && salarySettingResult.data) {
+          const settings = salarySettingResult.data as {
+            cutoff_frequency: CutoffFrequency;
+            cutoff_anchor: string | null;
+          };
+          const leadDays = Number(preferenceRow.salary_lead_days ?? 1);
+          const reminderTime = String(preferenceRow.salary_reminder_time ?? '09:00').slice(0, 5);
+          let cutoff = cutoffForDate(settings.cutoff_frequency, dateKeyForInstant(now), settings.cutoff_anchor);
+          let nextTime = parseManila(`${addDateDays(cutoff.end_date, -leadDays)} ${reminderTime}`);
+          for (let attempt = 0; attempt < 12 && nextTime && Date.parse(nextTime) <= now; attempt += 1) {
+            cutoff = cutoffForDate(settings.cutoff_frequency, addDateDays(cutoff.end_date, 1), settings.cutoff_anchor);
+            nextTime = parseManila(`${addDateDays(cutoff.end_date, -leadDays)} ${reminderTime}`);
+          }
+          if (nextTime && Date.parse(nextTime) > now) {
+            sources.push({
+              id: 'salary:cutoff',
+              title: `Salary cutoff · ${cutoff.end_date}`,
+              source: 'Salary',
+              time: Date.parse(nextTime),
+            });
+          }
+        }
+      }
+      setUpcoming(sources.sort((a, b) => a.time - b.time).slice(0, 8));
+      setSourceCounts({calendar: reminders.length, workout: (workoutResult.data ?? []).length});
+    } catch (loadError) {
+      setError(err(loadError));
+    } finally {
+      setLoading(false);
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => void loadData(), 0);
+    return () => clearTimeout(timer);
+  }, [loadData]);
+
+  const counts = useMemo(() => ({
+    upcoming: automations.filter(item => item.enabled && item.status === 'active' && item.next_run_at).length + upcoming.length,
+    active: notifications.filter(item => item.status === 'active').length,
+    completed: automations.filter(item => item.status === 'completed').length
+      + notifications.filter(item => item.status === 'completed').length,
+    failed: automations.filter(item => item.status === 'failed').length
+      + notifications.filter(item => item.status === 'failed').length + failedDeliveryCount,
+    unread: notifications.filter(item => !item.read_at && item.status === 'active').length,
+  }), [automations, failedDeliveryCount, notifications, upcoming]);
+
+  const persistPreferences = async (value: NotificationPreferences) => {
+    if (!userId) return;
+    const timeFields = [
+      value.time_in_reminder_time,
+      value.time_out_reminder_time,
+      value.missing_attendance_reminder_time,
+      value.salary_reminder_time,
+    ];
+    if (timeFields.some(time => time !== '' && !/^([01]\d|2[0-3]):[0-5]\d$/.test(time))) {
+      throw new Error('Enter reminder times in 24-hour HH:MM format.');
+    }
+    const salaryLeadDays = Number(value.salary_lead_days);
+    if (!Number.isInteger(salaryLeadDays) || salaryLeadDays < 0 || salaryLeadDays > 30) {
+      throw new Error('Days before cutoff must be a whole number from 0 to 30.');
+    }
+    const {error: saveError} = await supabase.from('notification_preferences').upsert({
+      user_id: userId,
+      browser_notifications: value.browser_notifications,
+      sound_enabled: value.sound_enabled,
+      attendance_weekdays: value.attendance_weekdays,
+      time_in_reminder_time: value.time_in_reminder_time || null,
+      time_out_reminder_time: value.time_out_reminder_time || null,
+      missing_attendance_reminder_time: value.missing_attendance_reminder_time || null,
+      salary_cutoff_enabled: value.salary_cutoff_enabled,
+      salary_lead_days: salaryLeadDays,
+      salary_reminder_time: value.salary_reminder_time || '09:00',
+      timezone: 'Asia/Manila',
+    }, {onConflict: 'user_id'});
+    if (saveError) throw saveError;
+    setPreferences(value);
+  };
+
+  const updatePreference = async (next: NotificationPreferences) => {
+    setPreferences(next);
+    try {
+      await persistPreferences(next);
+    } catch (saveError) {
+      setError(err(saveError));
+      void loadData();
+    }
+  };
+
+  const requestDeviceNotifications = async () => {
+    try {
+      if (Platform.OS === 'web') {
+        Alert.alert('Device notifications', 'Push notifications are delivered on mobile devices.');
+        return;
+      }
+      if (Platform.OS === 'android' && !isRunningInExpoGo()) {
+        try {
+          await Notifications.setNotificationChannelAsync('default', {
+            name: 'SmartRoom Reminders',
+            importance: AndroidImportance.HIGH,
+          });
+        } catch {}
+      }
+      const permission = await Notifications.requestPermissionsAsync();
+      if (permission.status !== 'granted') {
+        Alert.alert('Permission not granted', 'Enable notifications in your device settings to receive push reminders.');
+        return;
+      }
+      await updatePreference({...preferences, browser_notifications: true});
+    } catch (permissionError) {
+      setError(err(permissionError));
+    }
+  };
+
+  const setSoundPreference = async (enabled: boolean) => {
+    if (enabled && Platform.OS !== 'web') {
+      Alert.alert('Sound unavailable', 'Notification sounds are currently supported in the web app while it is open.');
+      return;
+    }
+    if (enabled) {
+      try {
+        await activateNotificationSound();
+      } catch (soundError) {
+        setError(err(soundError));
+        return;
+      }
+    }
+    await updatePreference({...preferences, sound_enabled: enabled});
+  };
+
+  const saveAutomation = async () => {
+    if (!userId || !draft.title.trim() || !draft.body.trim()) {
+      setError('Enter a title and reminder message.');
+      return;
+    }
+    const scheduleAt = parseManila(`${draft.date} ${draft.time}`);
+    const interval = Number(draft.interval);
+    if (!scheduleAt || Date.parse(scheduleAt) <= Date.now()) {
+      setError('Choose a valid future date and time in Asia/Manila.');
+      return;
+    }
+    if (!Number.isInteger(interval) || interval < 1 || interval > 365) {
+      setError('Repeat interval must be between 1 and 365.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    try {
+      const values = {
+        owner_id: userId,
+        title: draft.title.trim(),
+        body: draft.body.trim(),
+        schedule_at: scheduleAt,
+        next_run_at: scheduleAt,
+        recurrence: draft.recurrence,
+        recurrence_interval: interval,
+        timezone: 'Asia/Manila',
+        enabled: true,
+        status: 'active',
+      };
+      const result = editingId
+        ? await supabase.from('automations').update(values).eq('id', editingId).eq('owner_id', userId)
+        : await supabase.from('automations').insert(values);
+      if (result.error) throw result.error;
+      setEditorVisible(false);
+      setEditingId(null);
+      await loadData();
+    } catch (saveError) {
+      setError(err(saveError));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const beginEdit = (automation: AutomationRow) => {
+    const dateTime = localDateTime(automation.next_run_at ?? automation.schedule_at);
+    setEditingId(automation.id);
+    setDraft({
+      title: automation.title,
+      body: automation.body,
+      date: dateTime.date,
+      time: dateTime.time,
+      recurrence: automation.recurrence,
+      interval: String(automation.recurrence_interval),
+    });
+    setEditorVisible(true);
+  };
+
+  const toggleAutomation = async (automation: AutomationRow) => {
+    const nextEnabled = !automation.enabled;
+    const {error: updateError} = await supabase.from('automations').update({
+      enabled: nextEnabled,
+      status: nextEnabled ? 'active' : 'cancelled',
+      ...(nextEnabled && !automation.next_run_at ? {next_run_at: new Date().toISOString()} : {}),
+    }).eq('id', automation.id).eq('owner_id', userId);
+    if (updateError) setError(updateError.message);
+    else void loadData();
+  };
+
+  const deleteAutomation = (automation: AutomationRow) => {
+    const remove = async () => {
+      const {error: deleteError} = await supabase.from('automations').delete()
+        .eq('id', automation.id).eq('owner_id', userId);
+      if (deleteError) setError(deleteError.message);
+      else void loadData();
+    };
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm(`Delete "${automation.title}"?`)) void remove();
+    } else {
+      Alert.alert('Delete reminder?', automation.title, [
+        {text: 'Cancel', style: 'cancel'},
+        {text: 'Delete', style: 'destructive', onPress: () => void remove()},
+      ]);
+    }
+  };
+
+  const createTestNotification = async () => {
+    const {error: testError} = await supabase.rpc('create_test_notification');
+    if (testError) setError(testError.message);
+    else void loadData();
+  };
+
+  const updateNotification = async (
+    notification: NotificationRow,
+    action: 'read' | 'dismiss' | 'complete' | 'snooze',
+  ) => {
+    const update = action === 'snooze'
+      ? {status: 'snoozed', snoozed_until: new Date(Date.now() + 15 * 60_000).toISOString(), read_at: null}
+      : action === 'complete'
+        ? {status: 'completed', read_at: new Date().toISOString()}
+        : action === 'dismiss'
+          ? {status: 'dismissed', read_at: new Date().toISOString()}
+          : {read_at: new Date().toISOString()};
+    const {error: updateError} = await supabase.from('notifications').update(update)
+      .eq('id', notification.id).eq('owner_id', userId);
+    if (updateError) setError(updateError.message);
+    else void loadData();
+  };
+
+  const openNotification = (notification: NotificationRow) => {
+    const section = notification.data.section;
+    if (section === 'workout') {
+      router.push({
+        pathname: '/calendar',
+        params: {
+          section: 'workout',
+          routineId: String(notification.data.routine_id ?? ''),
+          routineName: String(notification.data.routine_name ?? ''),
+        },
+      } as never);
+    } else if (section === 'salary' || section === 'attendance') {
+      router.push({pathname: '/calendar', params: {section}} as never);
+    } else {
+      router.push('/calendar');
+    }
+  };
+
+  const savePreferences = async () => {
+    setSaving(true);
+    try {
+      await persistPreferences(preferences);
+      setError('');
+    } catch (saveError) {
+      setError(err(saveError));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const visibleNotifications = notifications.filter(notification => {
+    if (filter === 'unread') return !notification.read_at && notification.status === 'active';
+    if (filter === 'active') return notification.status === 'active' || notification.status === 'snoozed';
+    if (filter === 'completed') return notification.status === 'completed' || notification.status === 'dismissed';
+    if (filter === 'failed') return notification.status === 'failed' || !!notification.delivery_error;
+    return true;
+  });
+
+  const cardStyle = cardSurfaceStyle(t, 16);
+  const setTime = (key: 'time_in_reminder_time' | 'time_out_reminder_time' | 'missing_attendance_reminder_time' | 'salary_reminder_time', value: string) => {
+    setPreferences(current => ({...current, [key]: value}));
+  };
+
+  const dashboardContent = (
+    <>
+        <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+          <View style={{gap: 4}}>
+            <Text style={{fontSize: 25, fontWeight: '800', color: t.text}}>
+              {embedded ? 'Notifications & Reminders' : 'Automation'}
+            </Text>
+            <Text style={{color: t.muted}}>Reminders and notifications · Asia/Manila</Text>
+          </View>
+          <Ionicons name="notifications" color={t.accent} size={26} />
+        </View>
+
+        {error ? (
+          <View style={{padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.bad, backgroundColor: t.card}}>
+            <Text style={{color: t.bad}}>{error}</Text>
+          </View>
+        ) : null}
+        {loading && !automations.length && !notifications.length
+          ? <ActivityIndicator color={t.accent} />
+          : null}
+
+        <View style={{flexDirection: 'row', gap: 8}}>
+          {[
+            ['Upcoming', counts.upcoming],
+            ['Active', counts.active],
+            ['Done', counts.completed],
+            ['Failed', counts.failed],
+          ].map(([label, count]) => (
+            <View key={String(label)} style={[cardStyle, {flex: 1, minHeight: 76, borderRadius: 14, borderWidth: 1, padding: 10, justifyContent: 'center'}]}>
+              <Text style={{color: t.muted, fontSize: 11}}>{label}</Text>
+              <Text style={{color: t.text, fontSize: 21, fontWeight: '800'}}>{count}</Text>
+            </View>
+          ))}
+        </View>
+
+        <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
+          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+            <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Upcoming reminders</Text>
+            <ActionButton label={editorVisible ? 'Close' : 'Add'} onPress={() => {
+              if (editorVisible) {
+                setEditorVisible(false);
+                setEditingId(null);
+              } else {
+                setDraft({
+                  title: '',
+                  body: '',
+                  date: manilaDateTime(Date.now()).slice(0, 10),
+                  time: '09:00',
+                  recurrence: 'one_time',
+                  interval: '1',
+                });
+                setEditingId(null);
+                setEditorVisible(true);
+              }
+            }} />
+          </View>
+          {upcoming.length || automations.length ? (
+            <>
+              {automations.map(item => (
+                <View key={item.id} style={{padding: 11, backgroundColor: t.soft, borderRadius: 12, gap: 8}}>
+                  <View style={{flexDirection: 'row', justifyContent: 'space-between', gap: 8}}>
+                    <View style={{flex: 1, gap: 3}}>
+                      <Text style={{color: t.text, fontWeight: '700'}}>{item.title}</Text>
+                      <Text style={{color: t.muted, fontSize: 12}}>
+                        {item.recurrence.replace('_', ' ')} · {item.next_run_at ? formattedTime(Date.parse(item.next_run_at)) : 'Not scheduled'} · {item.status}
+                      </Text>
+                    </View>
+                    <Switch
+                      value={item.enabled}
+                      onValueChange={() => void toggleAutomation(item)}
+                      disabled={item.status === 'completed' || item.status === 'failed'}
+                      trackColor={{false: t.line, true: withAlpha(t.accent, 0.5)}}
+                      thumbColor={item.enabled ? t.accent : t.muted}
+                    />
+                  </View>
+                  <View style={{flexDirection: 'row', gap: 8}}>
+                    <ActionButton label="Edit" secondary onPress={() => beginEdit(item)} />
+                    <ActionButton label="Delete" secondary onPress={() => deleteAutomation(item)} />
+                  </View>
+                </View>
+              ))}
+              {upcoming.map(item => (
+                <View key={item.id} style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
+                  <Ionicons name={item.source === 'Workout' ? 'barbell-outline' : 'calendar-outline'} color={t.accent} size={19} />
+                  <View style={{flex: 1}}>
+                    <Text style={{color: t.text, fontWeight: '600'}}>{item.title}</Text>
+                    <Text style={{color: t.muted, fontSize: 12}}>{item.source} · {formattedTime(item.time)}</Text>
+                  </View>
+                </View>
+              ))}
+            </>
+          ) : (
+            <Text style={{color: t.muted}}>No upcoming reminders. Connected Calendar: {sourceCounts.calendar}; Workout: {sourceCounts.workout}.</Text>
+          )}
+
+          {editorVisible ? (
+            <View style={{borderTopWidth: 1, borderColor: t.line, paddingTop: 12, gap: 11}}>
+              <Text style={{color: t.text, fontWeight: '700'}}>{editingId ? 'Edit reminder' : 'Create reminder'}</Text>
+              <Field label="Title" value={draft.title} onChangeText={title => setDraft(current => ({...current, title}))} />
+              <Field label="Message" value={draft.body} onChangeText={body => setDraft(current => ({...current, body}))} multiline />
+              <View style={{flexDirection: 'row', gap: 9}}>
+                <View style={{flex: 1}}><Field label="Date (YYYY-MM-DD)" value={draft.date} onChangeText={date => setDraft(current => ({...current, date}))} /></View>
+                <View style={{width: 105}}><Field label="Time (HH:MM)" value={draft.time} onChangeText={time => setDraft(current => ({...current, time}))} /></View>
+              </View>
+              <Text style={{color: t.muted, fontSize: 12}}>Repeat schedule</Text>
+              <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 7}}>
+                {(['one_time', 'daily', 'weekly', 'monthly'] as const).map(value => (
+                  <Pressable key={value} onPress={() => setDraft(current => ({...current, recurrence: value}))}
+                    style={{borderRadius: 10, paddingHorizontal: 11, paddingVertical: 8, backgroundColor: draft.recurrence === value ? `${PURPLE}25` : t.soft}}>
+                    <Text style={{color: draft.recurrence === value ? PURPLE : t.muted}}>{value.replace('_', ' ')}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {draft.recurrence !== 'one_time' ? (
+                <Field label="Repeat every N periods" value={draft.interval} onChangeText={interval => setDraft(current => ({...current, interval}))} keyboardType="numeric" />
+              ) : null}
+              <ActionButton label={saving ? 'Saving…' : editingId ? 'Save changes' : 'Create reminder'} onPress={() => void saveAutomation()} disabled={saving} />
+            </View>
+          ) : null}
+        </View>
+
+        <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
+          <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Notification settings</Text>
+          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12}}>
+            <View style={{flex: 1, gap: 3}}>
+              <Text style={{color: t.text, fontWeight: '600'}}>Push notifications</Text>
+              <Text style={{color: t.muted, fontSize: 12}}>
+                Allow device notification alerts for reminders.
+              </Text>
+            </View>
+            <Switch
+              value={preferences.browser_notifications}
+              onValueChange={value => {
+                if (value) void requestDeviceNotifications();
+                else void updatePreference({...preferences, browser_notifications: false});
+              }}
+              trackColor={{false: t.line, true: withAlpha(t.accent, 0.5)}}
+              thumbColor={preferences.browser_notifications ? t.accent : t.muted}
+            />
+          </View>
+          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+            <View style={{flex: 1}}>
+              <Text style={{color: t.text, fontWeight: '600'}}>Notification sound</Text>
+              <Text style={{color: t.muted, fontSize: 12}}>Optional sound when SmartRoom is open on web.</Text>
+            </View>
+            <Switch
+              value={preferences.sound_enabled}
+              onValueChange={value => void setSoundPreference(value)}
+              trackColor={{false: t.line, true: withAlpha(t.accent, 0.5)}}
+              thumbColor={preferences.sound_enabled ? t.accent : t.muted}
+            />
+          </View>
+                  <Text style={{color: t.muted, fontSize: 12, lineHeight: 18}}>
+            In-app and push reminders keep you updated on upcoming schedules.
+          </Text>
+          <ActionButton label="Send test notification" secondary onPress={() => void createTestNotification()} />
+        </View>
+
+        <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
+          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+            <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Recent workouts</Text>
+            <ActionButton label="Open" secondary onPress={() => router.push({pathname: '/calendar', params: {section: 'workout'}})} />
+          </View>
+          {recentWorkouts.length ? recentWorkouts.map(item => (
+            <View key={item.id} style={{flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, borderBottomWidth: 0.5, borderColor: t.line}}>
+              <Ionicons name="barbell-outline" color={t.accent} size={18} />
+              <View style={{flex: 1}}>
+                <Text style={{color: t.text, fontWeight: '600'}}>{item.routine_name}</Text>
+                <Text style={{color: t.muted, fontSize: 12}}>{formattedTime(Date.parse(item.started_at))}</Text>
+              </View>
+              <Text style={{color: t.accent, fontWeight: '700', fontSize: 12}}>{Math.max(1, Math.round(item.duration_seconds / 60))} min</Text>
+            </View>
+          )) : (
+            <Text style={{color: t.muted}}>No completed workout sessions yet.</Text>
+          )}
+        </View>
+
+        <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
+          <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Attendance reminders</Text>
+          <Text style={{color: t.muted, fontSize: 12}}>Select workdays explicitly; reminders never create or modify attendance records.</Text>
+          <View style={{flexDirection: 'row', justifyContent: 'space-between', gap: 5}}>
+            {WEEKDAYS.map((day, weekday) => {
+              const selected = preferences.attendance_weekdays.includes(weekday);
+              return (
+                <Pressable key={day} onPress={() => setPreferences(current => ({
+                  ...current,
+                  attendance_weekdays: selected
+                    ? current.attendance_weekdays.filter(item => item !== weekday)
+                    : [...current.attendance_weekdays, weekday].sort((a, b) => a - b),
+                }))} style={{paddingHorizontal: 7, paddingVertical: 8, borderRadius: 9, backgroundColor: selected ? `${PURPLE}28` : t.soft}}>
+                  <Text style={{color: selected ? PURPLE : t.muted, fontSize: 12, fontWeight: '700'}}>{day}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <View style={{flexDirection: 'row', gap: 9}}>
+            <View style={{flex: 1}}><Field label="Time-in (HH:MM)" value={preferences.time_in_reminder_time} onChangeText={value => setTime('time_in_reminder_time', value)} /></View>
+            <View style={{flex: 1}}><Field label="Time-out (HH:MM)" value={preferences.time_out_reminder_time} onChangeText={value => setTime('time_out_reminder_time', value)} /></View>
+          </View>
+          <Field label="Missing attendance alert (HH:MM)" value={preferences.missing_attendance_reminder_time} onChangeText={value => setTime('missing_attendance_reminder_time', value)} />
+        </View>
+
+        <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
+          <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Salary cutoff reminders</Text>
+          <Text style={{color: t.muted, fontSize: 12}}>Reads Module 4 cutoff settings and never finalizes payroll.</Text>
+          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+            <Text style={{color: t.text, fontWeight: '600'}}>Enable cutoff reminders</Text>
+            <Switch
+              value={preferences.salary_cutoff_enabled}
+              onValueChange={value => setPreferences(current => ({...current, salary_cutoff_enabled: value}))}
+              trackColor={{false: t.line, true: `${PURPLE}88`}}
+              thumbColor={preferences.salary_cutoff_enabled ? PURPLE : t.muted}
+            />
+          </View>
+          <View style={{flexDirection: 'row', gap: 9}}>
+            <View style={{flex: 1}}><Field label="Days before cutoff" value={preferences.salary_lead_days} onChangeText={value => setPreferences(current => ({...current, salary_lead_days: value}))} keyboardType="numeric" /></View>
+            <View style={{flex: 1}}><Field label="Reminder time (HH:MM)" value={preferences.salary_reminder_time} onChangeText={value => setTime('salary_reminder_time', value)} /></View>
+          </View>
+          <ActionButton label={saving ? 'Saving…' : 'Save reminder settings'} onPress={() => void savePreferences()} disabled={saving} />
+        </View>
+
+        <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
+          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+            <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Notification history</Text>
+            <Text style={{color: t.accent, fontWeight: '700'}}>{counts.unread} unread</Text>
+          </View>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap: 7}}>
+            {(['all', 'unread', 'active', 'completed', 'failed'] as const).map(value => (
+              <Pressable key={value} onPress={() => setFilter(value)} style={{paddingHorizontal: 11, paddingVertical: 8, borderRadius: 9, backgroundColor: filter === value ? withAlpha(t.accent, 0.16) : t.soft}}>
+                <Text style={{color: filter === value ? t.accent : t.muted, fontWeight: '600'}}>{value}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+          {!visibleNotifications.length ? <Text style={{color: t.muted}}>No notifications in this view.</Text> : null}
+          {visibleNotifications.map(notification => (
+            <View key={notification.id} style={{padding: 11, backgroundColor: t.soft, borderRadius: 12, gap: 8}}>
+              <View style={{flexDirection: 'row', alignItems: 'flex-start', gap: 8}}>
+                <Ionicons name={notification.read_at ? 'notifications-outline' : 'notifications'} color={notification.read_at ? t.muted : t.accent} size={18} />
+                <View style={{flex: 1, gap: 3}}>
+                  <Text style={{color: t.text, fontWeight: notification.read_at ? '500' : '700'}}>{notification.title}</Text>
+                  <Text style={{color: t.muted, fontSize: 13}}>{notification.body}</Text>
+                  <Text style={{color: t.muted, fontSize: 11}}>
+                    {notification.source_type.replace('_', ' ')} · {formattedTime(Date.parse(notification.created_at))} · {notification.status}
+                  </Text>
+                  {notification.delivery_error ? (
+                    <Text style={{color: t.bad, fontSize: 11}}>Browser delivery failed: {notification.delivery_error}</Text>
+                  ) : null}
+                </View>
+              </View>
+              <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 7}}>
+                {notification.data.path ? <ActionButton label="Open" secondary onPress={() => openNotification(notification)} /> : null}
+                {!notification.read_at && notification.status === 'active'
+                  ? <ActionButton label="Mark read" secondary onPress={() => void updateNotification(notification, 'read')} />
+                  : null}
+                {notification.status === 'active'
+                  ? <>
+                    <ActionButton label="Snooze 15m" secondary onPress={() => void updateNotification(notification, 'snooze')} />
+                    <ActionButton label="Complete" secondary onPress={() => void updateNotification(notification, 'complete')} />
+                    <ActionButton label="Dismiss" secondary onPress={() => void updateNotification(notification, 'dismiss')} />
+                  </>
+                  : null}
+              </View>
+            </View>
+          ))}
+        </View>
+        <ActionButton label={saving ? 'Saving…' : 'Save all settings'} secondary onPress={() => void savePreferences()} disabled={saving} />
+    </>
+  );
+  if (embedded) return <View style={{gap: 14}}>{dashboardContent}</View>;
+  return (
+    <SafeAreaView style={{flex: 1, backgroundColor: background?.kind === 'image' ? 'transparent' : t.bg}} edges={['top']}>
+      <ScrollView
+        contentContainerStyle={{padding: 18, gap: 14, paddingBottom: 116}}
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadData()} tintColor={PURPLE} />}
+      >
+        {dashboardContent}
+      </ScrollView>
+    </SafeAreaView>
+  );
+}

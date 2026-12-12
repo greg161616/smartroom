@@ -1,5 +1,5 @@
-import React from 'react';
-import {Pressable, View, useWindowDimensions} from 'react-native';
+import React, {useEffect, useState} from 'react';
+import {Pressable, Text, View, useWindowDimensions} from 'react-native';
 import {Tabs, Redirect, useRouter} from 'expo-router';
 import {Ionicons} from '@expo/vector-icons';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
@@ -8,16 +8,16 @@ import {DeviceProvider} from '../../contexts/DeviceContext';
 import {useTheme} from '../../components/ui';
 import {StartupSkeleton} from '../../components/Screen';
 import {ReminderService} from '../../components/ReminderService';
+import {supabase} from '../../lib/supabase';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
 const TAB_ICONS: Record<string, {active: IconName; inactive: IconName; label: string}> = {
   index: {active: 'home', inactive: 'home-outline', label: 'Home'},
   notes: {active: 'document-text', inactive: 'document-text-outline', label: 'Notes'},
-  workout: {active: 'barbell', inactive: 'barbell-outline', label: 'Workout'},
-  salary: {active: 'wallet', inactive: 'wallet-outline', label: 'Salary'},
   calendar: {active: 'calendar', inactive: 'calendar-outline', label: 'Calendar'},
-  activity: {active: 'time', inactive: 'time-outline', label: 'Activity'},
+  activity: {active: 'notifications', inactive: 'notifications-outline', label: 'Activity'},
+  automation: {active: 'notifications', inactive: 'notifications-outline', label: 'Automation'},
   settings: {active: 'settings', inactive: 'settings-outline', label: 'Settings'},
 };
 
@@ -31,14 +31,43 @@ type TabBarProps = {
 
 function FloatingTabBar({state, navigation}: TabBarProps) {
   const t = useTheme();
-  const {isDark} = useAuth();
+  const {isDark, session} = useAuth();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {width} = useWindowDimensions();
+  const [unreadCount, setUnreadCount] = useState(0);
+  const userId = session?.user.id;
+
+  useEffect(() => {
+    if (!userId) {
+      return;
+    }
+    let active = true;
+    const refreshCount = async () => {
+      const {count, error} = await supabase.from('notifications')
+        .select('id', {count: 'exact', head: true})
+        .eq('owner_id', userId)
+        .eq('status', 'active')
+        .is('read_at', null);
+      if (active && !error) setUnreadCount(count ?? 0);
+    };
+    void refreshCount();
+    const interval = setInterval(() => void refreshCount(), 30_000);
+    const channel = supabase.channel(`automation-unread-${userId}`)
+      .on('postgres_changes', {event: '*', schema: 'public', table: 'notifications', filter: `owner_id=eq.${userId}`}, () => {
+        void refreshCount();
+      })
+      .subscribe();
+    return () => {
+      active = false;
+      clearInterval(interval);
+      void supabase.removeChannel(channel);
+    };
+  }, [userId]);
 
   const bottomOffset = Math.max(insets.bottom, 14);
   const barWidth = Math.min(360, Math.max(210, width - 24));
-  const visibleRoutes = state.routes.filter(route => route.name !== 'schedules');
+  const visibleRoutes = state.routes.filter(route => !['schedules', 'workout', 'salary', 'automation'].includes(route.name));
   const buttonWidth = Math.min(48, (barWidth - 16) / Math.max(1, visibleRoutes.length));
 
   return (
@@ -108,6 +137,24 @@ function FloatingTabBar({state, navigation}: TabBarProps) {
               }}
             >
               <Ionicons name={focused ? meta.active : meta.inactive} color={color} size={22} />
+              {route.name === 'activity' && userId && unreadCount > 0 ? (
+                <View style={{
+                  position: 'absolute',
+                  top: 0,
+                  right: 2,
+                  minWidth: 15,
+                  height: 15,
+                  paddingHorizontal: 3,
+                  borderRadius: 8,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  backgroundColor: t.bad,
+                }}>
+                  <Text style={{color: '#FFFFFF', fontSize: 9, fontWeight: '800'}}>
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </Text>
+                </View>
+              ) : null}
             </Pressable>
           );
         })}
@@ -136,9 +183,10 @@ export default function Layout() {
         <Tabs.Screen name="index" options={{title: 'Home'}} />
         <Tabs.Screen name="schedules" options={{href: null}} />
         <Tabs.Screen name="notes" options={{title: 'Notes'}} />
-        <Tabs.Screen name="workout" options={{title: 'Workout'}} />
-        <Tabs.Screen name="salary" options={{title: 'Salary'}} />
+        <Tabs.Screen name="workout" options={{href: null}} />
+        <Tabs.Screen name="salary" options={{href: null}} />
         <Tabs.Screen name="calendar" options={{title: 'Calendar'}} />
+        <Tabs.Screen name="automation" options={{href: null}} />
         <Tabs.Screen name="activity" options={{title: 'Activity'}} />
         <Tabs.Screen name="settings" options={{title: 'Settings'}} />
       </Tabs>

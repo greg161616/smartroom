@@ -14,30 +14,31 @@ import {
 } from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import {Image as ExpoImage} from 'expo-image';
 import {useAuth} from '../../contexts/AppContext';
 import {supabase} from '../../lib/supabase';
-import {useTheme, err} from '../../components/ui';
+import {contrastOn, err, useTheme, withAlpha} from '../../components/ui';
+import MomentsTab from '../../components/MomentsTab';
+import {momentsApi} from '../../lib/momentsApi';
+import VoiceNotesPanel from '../../components/VoiceNotesPanel';
 
-const PURPLE = '#A855F7';
-const CATEGORIES = ['General', 'Personal', 'Ideas', 'Work', 'Other'] as const;
 type ChecklistItem = {id: string; text: string; checked: boolean};
 type Note = {
   id: string;
   owner_id: string;
   title: string;
   content: string;
-  category: string;
   pinned: boolean;
   checklist: ChecklistItem[];
   created_at: string;
   updated_at: string;
 };
-type Draft = Pick<Note, 'title' | 'content' | 'category' | 'pinned' | 'checklist'>;
+type Draft = Pick<Note, 'title' | 'content' | 'pinned' | 'checklist'>;
+type MomentPreview = {id: string; url: string};
 
 const emptyDraft: Draft = {
   title: '',
   content: '',
-  category: 'General',
   pinned: false,
   checklist: [],
 };
@@ -46,10 +47,79 @@ function draftFromNote(note: Note): Draft {
   return {
     title: note.title,
     content: note.content,
-    category: note.category,
     pinned: note.pinned,
     checklist: note.checklist ?? [],
   };
+}
+
+function MomentPeekButton({previews, onPress}: {previews: MomentPreview[]; onPress: () => void}) {
+  const t = useTheme();
+  const cards = previews.slice(0, 2);
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel="View all moments"
+      onPress={onPress}
+      style={styles.peekButton}
+    >
+      <View style={styles.peekStack}>
+        {cards.length === 0 ? (
+          <>
+            {[1, 0].map((offset) => (
+              <View
+                key={`empty-${offset}`}
+                style={[
+                  styles.peekCard,
+                  {
+                    backgroundColor: t.soft,
+                    borderColor: t.line,
+                    right: offset * 10,
+                    top: offset * 4,
+                    transform: [{rotate: `${offset * 6}deg`}],
+                    zIndex: 2 - offset,
+                  },
+                ]}
+              >
+                {offset === 0 ? <Ionicons name="images-outline" size={20} color={t.muted} /> : null}
+              </View>
+            ))}
+          </>
+        ) : (
+          [...cards].reverse().map((item, index, arr) => {
+            const offset = (arr.length - 1 - index);
+            return (
+              <View
+                key={item.id}
+                style={[
+                  styles.peekCard,
+                  {
+                    backgroundColor: t.card,
+                    borderColor: withAlpha(t.line, 0.9),
+                    right: offset * 10,
+                    top: offset * 4,
+                    transform: [{rotate: `${offset * 6}deg`}],
+                    zIndex: index + 1,
+                    shadowColor: '#000',
+                    shadowOpacity: 0.18,
+                    shadowRadius: 3,
+                    shadowOffset: {width: -1, height: 1},
+                    elevation: 2 + index,
+                  },
+                ]}
+              >
+                <ExpoImage source={{uri: item.url, cacheKey: `peek-${item.id}`}} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="disk" />
+                {index === arr.length - 1 ? (
+                  <View style={styles.peekOverlay}>
+                    <Ionicons name="images" size={14} color="#FFFFFF" />
+                  </View>
+                ) : null}
+              </View>
+            );
+          })
+        )}
+      </View>
+    </Pressable>
+  );
 }
 
 function NoteCard({
@@ -75,7 +145,7 @@ function NoteCard({
           {note.title.trim() || 'Untitled note'}
         </Text>
         <View style={styles.noteActions}>
-          {note.pinned ? <Ionicons name="pin" size={16} color={PURPLE} /> : null}
+          {note.pinned ? <Ionicons name="pin" size={16} color={t.accent} /> : null}
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={`Delete ${note.title || 'Untitled note'}`}
@@ -95,9 +165,6 @@ function NoteCard({
         </Text>
       ) : null}
       <View style={styles.noteMeta}>
-        <Text style={[styles.categoryLabel, {color: PURPLE, backgroundColor: `${PURPLE}1A`}]}>
-          {note.category}
-        </Text>
         {note.checklist?.length ? (
           <Text style={[styles.metaText, {color: t.muted}]}>
             {doneCount}/{note.checklist.length} checklist
@@ -113,13 +180,15 @@ function NoteCard({
 
 export default function NotesPage() {
   const t = useTheme();
-  const {session} = useAuth();
+  const {session, background} = useAuth();
+  const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const userId = session?.user.id;
   const [notes, setNotes] = useState<Note[]>([]);
+  const [momentPreviews, setMomentPreviews] = useState<MomentPreview[]>([]);
+  const [momentsOpen, setMomentsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState<string>('All');
   const [selected, setSelected] = useState<Note | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [editorVisible, setEditorVisible] = useState(false);
@@ -130,6 +199,10 @@ export default function NotesPage() {
   const activeNoteIdRef = useRef<string | null>(null);
   const draftRef = useRef<Draft>(emptyDraft);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => () => {
+    activeNoteIdRef.current = null;
+  }, []);
 
   const loadNotes = useCallback(async () => {
     if (!userId) return;
@@ -151,21 +224,40 @@ export default function NotesPage() {
   }, [userId]);
 
   useEffect(() => {
+    if (!userId || momentsOpen) return;
+    let active = true;
+    async function fetchPreviews(owner: string): Promise<MomentPreview[]> {
+      const {data, error} = await supabase
+        .from('moments')
+        .select('id,object_key,captured_at')
+        .eq('user_id', owner)
+        .order('captured_at', {ascending: false})
+        .limit(2);
+      if (error) throw error;
+      const records = (data ?? []) as {id: string; object_key: string}[];
+      if (!records.length || !active) return [];
+      const signed = await momentsApi<{urls: Record<string, {url: string}>}>('/api/moments/view-urls', {
+        objectKeys: records.map(record => record.object_key),
+      });
+      return records.map(record => ({id: record.id, url: signed.urls[record.object_key]?.url ?? ''})).filter(item => item.url);
+    }
+    void fetchPreviews(userId).then(previews => {
+      if (active) setMomentPreviews(previews);
+    }).catch(() => {
+      // Keep the last loaded previews when the gallery is offline.
+    });
+    return () => { active = false; };
+  }, [userId, momentsOpen]);
+
+  useEffect(() => {
     const timeout = setTimeout(() => void loadNotes(), 0);
     return () => clearTimeout(timeout);
   }, [loadNotes]);
 
   const persistDraft = useCallback((noteId: string, snapshot: Draft, revision: number) => {
     const operation = saveQueueRef.current.catch(() => undefined).then(async () => {
-      const {data, error} = await supabase
-        .from('notes')
-        .update({
-          title: snapshot.title,
-          content: snapshot.content,
-          category: snapshot.category,
-          pinned: snapshot.pinned,
-          checklist: snapshot.checklist,
-        })
+      const {data, error} = await supabase.from('notes')
+        .update(snapshot)
         .eq('id', noteId)
         .eq('owner_id', userId)
         .select('*')
@@ -291,28 +383,27 @@ export default function NotesPage() {
 
   const visibleNotes = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
-    return notes.filter(note => {
-      const matchesCategory = categoryFilter === 'All' || note.category === categoryFilter;
-      const matchesSearch = !term || `${note.title} ${note.content} ${note.category}`.toLocaleLowerCase().includes(term);
-      return matchesCategory && matchesSearch;
-    }).sort((a, b) => Number(b.pinned) - Number(a.pinned)
+    return notes.filter(note => `${note.title} ${note.content}`.toLocaleLowerCase().includes(term))
+      .sort((a, b) => Number(b.pinned) - Number(a.pinned)
       || Date.parse(b.updated_at) - Date.parse(a.updated_at));
-  }, [categoryFilter, notes, search]);
+  }, [notes, search]);
 
-  const categories = ['All', ...CATEGORIES];
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: t.bg}]}>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg}]}>
       <View style={styles.page}>
         <View style={styles.header}>
           <View style={{flex: 1}}>
-            <Text style={[styles.eyebrow, {color: PURPLE}]}>SMARTROOM · YOUR SPACE</Text>
+            <Text style={[styles.eyebrow, {color: t.accent}]}>SMARTROOM · YOUR SPACE</Text>
             <Text style={[styles.heading, {color: t.text}]}>Notes</Text>
           </View>
-          <Pressable accessibilityRole="button" accessibilityLabel="Create note" onPress={() => void createNote()}
-            style={[styles.addButton, {backgroundColor: PURPLE}]}>
-            <Ionicons name="add" size={24} color="#FFFFFF" />
-            <Text style={styles.addButtonText}>New note</Text>
-          </Pressable>
+          <View style={styles.headerActions}>
+            <MomentPeekButton previews={momentPreviews} onPress={() => setMomentsOpen(true)} />
+            <Pressable accessibilityRole="button" accessibilityLabel="Create note" onPress={() => void createNote()}
+              style={[styles.addButton, {backgroundColor: t.accent}]}>
+              <Ionicons name="add" size={22} color={contrastOn(t.accent)} />
+              <Text style={[styles.addButtonText, {color: contrastOn(t.accent)}]}>New note</Text>
+            </Pressable>
+          </View>
         </View>
 
         <View style={[styles.searchBox, {backgroundColor: t.soft, borderColor: t.line}]}>
@@ -322,44 +413,33 @@ export default function NotesPage() {
             onChangeText={setSearch}
             placeholder="Search your notes"
             placeholderTextColor={t.muted}
-            selectionColor={PURPLE}
+            selectionColor={t.accent}
             style={[styles.searchInput, {color: t.text}]}
             returnKeyType="search"
           />
           {search ? <Pressable accessibilityLabel="Clear search" onPress={() => setSearch('')}><Ionicons name="close-circle" size={18} color={t.muted} /></Pressable> : null}
         </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.filterRow}>
-          {categories.map(category => {
-            const active = categoryFilter === category;
-            return (
-              <Pressable key={category} onPress={() => setCategoryFilter(category)}
-                style={[styles.filterChip, {borderColor: active ? PURPLE : t.line, backgroundColor: active ? `${PURPLE}24` : t.card}]}>
-                <Text style={{color: active ? PURPLE : t.muted, fontWeight: active ? '700' : '500'}}>{category}</Text>
-              </Pressable>
-            );
-          })}
-        </ScrollView>
-
         {loadError ? (
           <View style={[styles.messageCard, {backgroundColor: t.card, borderColor: t.line}]}>
             <Text style={{color: t.bad}}>Could not load notes: {loadError}</Text>
-            <Pressable onPress={() => {setLoading(true); setLoadError(''); void loadNotes();}}><Text style={{color: PURPLE, fontWeight: '700'}}>Try again</Text></Pressable>
+            <Pressable onPress={() => {setLoading(true); setLoadError(''); void loadNotes();}}><Text style={{color: t.accent, fontWeight: '700'}}>Try again</Text></Pressable>
           </View>
         ) : null}
 
         <ScrollView contentContainerStyle={styles.notesList} keyboardShouldPersistTaps="handled">
-          {loading ? <ActivityIndicator color={PURPLE} style={{marginTop: 32}} /> : null}
+          {userId ? <VoiceNotesPanel key={userId} userId={userId} /> : null}
+          {loading ? <ActivityIndicator color={t.accent} style={{marginTop: 32}} /> : null}
           {!loading && !loadError && visibleNotes.length === 0 ? (
             <View style={[styles.emptyCard, {backgroundColor: t.card, borderColor: t.line}]}>
-              <Ionicons name={search || categoryFilter !== 'All' ? 'search-outline' : 'document-text-outline'} size={34} color={PURPLE} />
-              <Text style={[styles.emptyTitle, {color: t.text}]}>{search || categoryFilter !== 'All' ? 'No matching notes' : 'Nothing written yet'}</Text>
+              <Ionicons name={search ? 'search-outline' : 'document-text-outline'} size={34} color={t.accent} />
+              <Text style={[styles.emptyTitle, {color: t.text}]}>{search ? 'No matching notes' : 'Nothing written yet'}</Text>
               <Text style={[styles.emptyText, {color: t.muted}]}>
-                {search || categoryFilter !== 'All' ? 'Try another search or category.' : 'Capture an idea, make a list, or jot down a reminder.'}
+                {search ? 'Try another search.' : 'Capture an idea, make a list, or jot down a reminder.'}
               </Text>
-              {!search && categoryFilter === 'All' ? (
-                <Pressable onPress={() => void createNote()} style={[styles.addButton, {backgroundColor: PURPLE}]}>
-                  <Text style={styles.addButtonText}>Create your first note</Text>
+              {!search ? (
+                <Pressable onPress={() => void createNote()} style={[styles.addButton, {backgroundColor: t.accent}]}>
+                  <Text style={[styles.addButtonText, {color: contrastOn(t.accent)}]}>Create your first note</Text>
                 </Pressable>
               ) : null}
             </View>
@@ -369,6 +449,8 @@ export default function NotesPage() {
           )) : null}
         </ScrollView>
       </View>
+
+      <MomentsTab key={userId ?? 'signed-out'} galleryVisible={momentsOpen} onCloseGallery={() => setMomentsOpen(false)} />
 
       <Modal visible={editorVisible} animationType="slide" onRequestClose={() => void closeEditor()}>
         <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[styles.editorScreen, {backgroundColor: t.bg}]}>
@@ -381,10 +463,10 @@ export default function NotesPage() {
                 {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Autosave on'}
               </Text>
               {saveStatus === 'error' ? (
-                <Pressable onPress={() => setSaveAttempt(value => value + 1)}><Text style={{color: PURPLE, fontWeight: '700'}}>Retry</Text></Pressable>
+                <Pressable onPress={() => setSaveAttempt(value => value + 1)}><Text style={{color: t.accent, fontWeight: '700'}}>Retry</Text></Pressable>
               ) : null}
               <Pressable accessibilityLabel={draft.pinned ? 'Unpin note' : 'Pin note'} onPress={() => changeDraft({pinned: !draft.pinned})} hitSlop={10}>
-                <Ionicons name={draft.pinned ? 'pin' : 'pin-outline'} size={21} color={draft.pinned ? PURPLE : t.muted} />
+                <Ionicons name={draft.pinned ? 'pin' : 'pin-outline'} size={21} color={draft.pinned ? t.accent : t.muted} />
               </Pressable>
             </View>
             <ScrollView contentContainerStyle={styles.editorContent} keyboardShouldPersistTaps="handled">
@@ -394,28 +476,17 @@ export default function NotesPage() {
                 onChangeText={title => changeDraft({title})}
                 placeholder="Title"
                 placeholderTextColor={t.muted}
-                selectionColor={PURPLE}
+                selectionColor={t.accent}
                 style={[styles.titleInput, {color: t.text}]}
                 maxLength={200}
               />
-              <View style={styles.categoryPicker}>
-                {CATEGORIES.map(category => {
-                  const active = draft.category === category;
-                  return (
-                    <Pressable key={category} onPress={() => changeDraft({category})}
-                      style={[styles.filterChip, {borderColor: active ? PURPLE : t.line, backgroundColor: active ? `${PURPLE}24` : t.card}]}>
-                      <Text style={{color: active ? PURPLE : t.muted, fontWeight: active ? '700' : '500'}}>{category}</Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
               <TextInput
                 accessibilityLabel="Note content"
                 value={draft.content}
                 onChangeText={content => changeDraft({content})}
                 placeholder="Start writing…"
                 placeholderTextColor={t.muted}
-                selectionColor={PURPLE}
+                selectionColor={t.accent}
                 style={[styles.bodyInput, {color: t.text, borderColor: t.line}]}
                 multiline
                 textAlignVertical="top"
@@ -424,8 +495,8 @@ export default function NotesPage() {
               <View style={styles.checklistHeader}>
                 <Text style={[styles.sectionTitle, {color: t.text}]}>Checklist</Text>
                 <Pressable onPress={addChecklistItem} style={styles.inlineAction}>
-                  <Ionicons name="add-circle-outline" size={19} color={PURPLE} />
-                  <Text style={{color: PURPLE, fontWeight: '700'}}>Add item</Text>
+                  <Ionicons name="add-circle-outline" size={19} color={t.accent} />
+                  <Text style={{color: t.accent, fontWeight: '700'}}>Add item</Text>
                 </Pressable>
               </View>
               {draft.checklist.map(item => (
@@ -433,7 +504,7 @@ export default function NotesPage() {
                   <Pressable accessibilityRole="checkbox" accessibilityState={{checked: item.checked}}
                     accessibilityLabel={item.checked ? 'Mark item incomplete' : 'Mark item complete'}
                     onPress={() => changeDraft({checklist: draft.checklist.map(entry => entry.id === item.id ? {...entry, checked: !entry.checked} : entry)})}>
-                    <Ionicons name={item.checked ? 'checkbox' : 'square-outline'} size={22} color={item.checked ? PURPLE : t.muted} />
+                    <Ionicons name={item.checked ? 'checkbox' : 'square-outline'} size={22} color={item.checked ? t.accent : t.muted} />
                   </Pressable>
                   <TextInput
                     accessibilityLabel="Checklist item"
@@ -441,7 +512,7 @@ export default function NotesPage() {
                     onChangeText={text => changeDraft({checklist: draft.checklist.map(entry => entry.id === item.id ? {...entry, text} : entry)})}
                     placeholder="List item"
                     placeholderTextColor={t.muted}
-                    selectionColor={PURPLE}
+                    selectionColor={t.accent}
                     style={[styles.checklistInput, {color: t.text, borderColor: t.line}, item.checked && {textDecorationLine: 'line-through', color: t.muted}]}
                   />
                   <Pressable accessibilityLabel="Remove checklist item" onPress={() => changeDraft({checklist: draft.checklist.filter(entry => entry.id !== item.id)})} hitSlop={8}>
@@ -451,12 +522,14 @@ export default function NotesPage() {
               ))}
             </ScrollView>
             <View style={[styles.editorFooter, {borderColor: t.line}]}>
-              <Text style={[styles.footerText, {color: t.muted}]}>
-                Updated {selected ? new Date(selected.updated_at).toLocaleString() : ''}
-              </Text>
-              <Pressable accessibilityRole="button" onPress={() => selected && deleteNote(selected)}>
-                <Text style={{color: t.bad, fontWeight: '600'}}>Delete note</Text>
-              </Pressable>
+              {selected?.updated_at ? (
+                <>
+                  <Text style={[styles.footerText, {color: t.muted}]}>Updated {new Date(selected.updated_at).toLocaleString()}</Text>
+                  <Pressable accessibilityRole="button" onPress={() => deleteNote(selected)}>
+                    <Text style={{color: t.bad, fontWeight: '600'}}>Delete note</Text>
+                  </Pressable>
+                </>
+              ) : null}
             </View>
           </KeyboardAvoidingView>
         </SafeAreaView>
@@ -471,12 +544,17 @@ const styles = StyleSheet.create({
   header: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingTop: 14, paddingBottom: 18, gap: 12},
   eyebrow: {fontSize: 11, letterSpacing: 1.2, fontWeight: '700', marginBottom: 5},
   heading: {fontSize: 30, fontWeight: '800'},
+  headerActions: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  galleryButton: {width: 44, height: 44, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center'},
+  peekButton: {width: 84, height: 60, alignItems: 'flex-end', justifyContent: 'center', marginRight: -4},
+  peekStack: {width: 76, height: 56, position: 'relative'},
+  peekCard: {position: 'absolute', width: 42, height: 52, borderRadius: 10, borderWidth: 1.5, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
+  peekCardFront: {right: 0, top: 0},
+  peekOverlay: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.18)', alignItems: 'center', justifyContent: 'center'},
   addButton: {minHeight: 44, paddingHorizontal: 14, borderRadius: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6},
-  addButtonText: {color: '#FFFFFF', fontWeight: '700'},
+  addButtonText: {fontWeight: '700'},
   searchBox: {minHeight: 48, borderRadius: 13, borderWidth: 1, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 9},
   searchInput: {flex: 1, fontSize: 15, paddingVertical: 10},
-  filterRow: {gap: 8, paddingVertical: 14},
-  filterChip: {borderWidth: 1, borderRadius: 20, paddingHorizontal: 13, paddingVertical: 8},
   notesList: {gap: 12, paddingBottom: 100},
   noteCard: {borderWidth: 1, borderRadius: 16, padding: 15, gap: 10},
   noteCardHeading: {flexDirection: 'row', alignItems: 'center', gap: 12},
@@ -484,7 +562,6 @@ const styles = StyleSheet.create({
   noteActions: {flexDirection: 'row', alignItems: 'center', gap: 14},
   notePreview: {fontSize: 14, lineHeight: 20},
   noteMeta: {flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap'},
-  categoryLabel: {overflow: 'hidden', borderRadius: 10, paddingHorizontal: 9, paddingVertical: 4, fontSize: 11, fontWeight: '700'},
   metaText: {fontSize: 11},
   messageCard: {padding: 14, borderWidth: 1, borderRadius: 14, gap: 10, marginBottom: 12},
   emptyCard: {borderWidth: 1, borderRadius: 18, padding: 24, alignItems: 'center', gap: 10, marginTop: 18},
@@ -496,7 +573,6 @@ const styles = StyleSheet.create({
   saveLabel: {fontSize: 13, flex: 1, textAlign: 'center'},
   editorContent: {padding: 20, gap: 16, paddingBottom: 40},
   titleInput: {fontSize: 26, fontWeight: '700', paddingVertical: 8},
-  categoryPicker: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   bodyInput: {minHeight: 170, fontSize: 16, lineHeight: 24, borderBottomWidth: StyleSheet.hairlineWidth, paddingVertical: 8},
   checklistHeader: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 4},
   sectionTitle: {fontSize: 16, fontWeight: '700'},

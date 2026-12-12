@@ -16,6 +16,64 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
    npx expo start
    ```
 
+## Push notifications
+
+1. Apply the pending Supabase migrations through `../supabase/023.sql`, then apply `../supabase/024.sql`. The push pipeline covers app notifications, calendar/workout reminders, and camera-based Instant Moments captures. Gallery imports do not generate capture alerts.
+2. In **Settings → App permissions**, allow notifications. Remote push requires an EAS development or production build; Expo Go does not provide remote push tokens. Configure FCM v1 credentials for Android (`com.smartroom.iot`) and APNs for iOS, then rebuild and reinstall the app.
+3. For invited household members, create a 24-hour code in **Settings → Household notifications**. The other person must accept it and explicitly opt in before receiving any notification types, including attendance and salary. Sharing sends notification content only, not access to the owner's data.
+4. Migration 024 schedules push retries with `pg_cron`/`pg_net`. If Expo push access-token security is enabled, store `expo_push_access_token` in Supabase Vault. Camera captures enqueue after their verified upload completes; event and other scheduled reminders are created by the automation processor.
+
+## Voice note permissions
+
+AI Voice Notes requests microphone access when recording starts. The app uses Expo's `expo-audio`, which is available in Expo Go for foreground recording and playback. Background recording settings in the config plugin apply only to a custom native build, not Expo Go. Web browsers request microphone access through the browser.
+
+## Home Workout catalog
+
+On the Supabase project used by the app, apply `../supabase/013.sql` first and then `../supabase/021.sql`. Migration 021 adds target-muscle/equipment metadata and no-gym exercises for Back and Shoulders while preserving existing routines and history.
+
+The bundled bodyweight catalog is a small, offline-ready selection based on [yuhonas/free-exercise-db](https://github.com/yuhonas/free-exercise-db), which describes its exercise dataset as public domain and provides it under the [Unlicense](https://github.com/yuhonas/free-exercise-db/blob/main/LICENSE.md). SmartRoom does not bundle that repository's images. Its movement demonstrations are original local React Native animations, so no remote GIF provider, API key, paid plan, or media license is required. ExerciseDB's [repository](https://github.com/ExerciseDB/exercisedb-api) is AGPL-3.0, while its README directs production API access to paid plans and does not separately identify the data/GIF licenses; SmartRoom therefore does not redistribute its API content or animations.
+
+The app caches the authenticated Supabase exercise rows in AsyncStorage and includes a small bundled fallback catalog. Exercise browsing and original animations remain available offline; saving routines, schedules, and workout history still require a Supabase connection. Animations are mounted only for the selected exercise or active workout to limit memory and battery use. A short original rest cue plays with vibration on native devices.
+
+## AI Voice Notes setup
+
+1. **Create the Supabase schema.** In the Supabase dashboard for the same project the app uses, open **SQL Editor** and run `../supabase/019.sql`, then `../supabase/020.sql`. If 019 was already applied, only run 020; it adds the `important_details` field without replacing existing voice notes. Both migrations keep owner-scoped RLS and the audio bucket private.
+2. **Create and store provider keys.** Create a key in the [Groq Console](https://console.groq.com/keys) and a key in [Google AI Studio](https://aistudio.google.com/apikey). In Supabase **Project Settings → Edge Functions → Secrets**, add them as `GROQ_API_KEY` and `GEMINI_API_KEY`. Never add either key to `mobile/.env`, an `EXPO_PUBLIC_` variable, source control, or a request URL. The function uses the authenticated user's token with RLS and does not need a service-role key.
+3. **Deploy the Edge Function.** From the repository root, use `npx` (Node.js 20+) so a globally installed CLI is not required. Sign in, then deploy to the same project used by the app:
+
+   ```bash
+   npx --yes supabase@latest login
+   npx --yes supabase@latest functions deploy voice-notes-process --project-ref YOUR_SUPABASE_PROJECT_REF
+   ```
+
+   Find the project ref in **Supabase → Project Settings → General**. If `supabase` is already installed and on your PATH, you can omit `npx --yes`. The function is in `supabase/functions/voice-notes-process`; Supabase manages its endpoint, so no additional backend host or mobile API URL is needed.
+4. **Check mobile configuration.** Keep the existing `EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY` in `mobile/.env`. For EAS builds, make sure those two public values are available in the Expo project's build environment. Restart Metro with `npx expo start --clear` after changing local environment values.
+5. **Run in Expo Go.** From PowerShell, start the app and scan the QR code with Expo Go:
+
+   ```powershell
+   Set-Location C:\xampp\htdocs\smart-room\mobile
+   npx expo start
+   ```
+
+6. **Verify the workflow.** In Notes → **AI Voice Notes**, grant microphone access, record a short sample in English, Tagalog, or Taglish, stop, and wait for Uploading → Transcribing → Summarizing → Completed. Check playback seeking, the Summary/Transcript/Action Items tabs, editing, copy/share, delete, and summary regeneration. Test an offline recording and retry after reconnecting. Check **Supabase → Edge Functions → voice-notes-process → Logs** if processing fails.
+
+Recordings use Expo Audio, are stored in the app's document area on native devices and IndexedDB on web, and remain queued locally while offline. When connectivity returns, SmartRoom uploads audio to the private Supabase bucket, then invokes the authenticated Supabase Edge Function. Groq Whisper Large V3 transcribes the audio; Gemini 3.5 Flash-Lite generates the structured summary. The app preserves a local retry copy until processing completes. Groq's free-tier upload limit is 25 MB (25,000,000 bytes); its transcription is usage-priced, so check the current quota and price in your Groq account. See [Groq speech-to-text models and limits](https://console.groq.com/docs/speech-to-text) and [Groq model pricing](https://console.groq.com/docs/models). Supabase Edge Function execution limits can also affect very long recordings; test the expected duration and split recordings if processing times out.
+
+Gemini 3.5 Flash-Lite currently offers a free token tier; see the [model details and pricing](https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite). Google's terms state free-tier content may be used to improve its products; use a paid tier or avoid sensitive recordings if that does not meet your privacy requirements. The app sends audio to Groq and transcript text to Gemini only after you stop recording.
+
+The recording screen provides manual stop, pause/resume, duration, and a live waveform from Expo Audio's microphone metering. It does not cut audio on silence. Android selects the system `voice_communication` input, which can use device AGC/echo cancellation when available; Expo Audio does not provide portable sensitivity, noise suppression, or VAD controls. No unsupported microphone processing is represented as available.
+
+Completed voice notes have editable title, summary, and transcript fields; summary/transcript copy and share; private audio playback; and delete. Extracted action items can be scheduled into Calendar after the user confirms a date/time. A 15-minute event reminder is optional and separately confirmed.
+
+Configuration values:
+
+```dotenv
+EXPO_PUBLIC_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
+EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
+```
+
+These are the only Voice Notes client values. Keep `GROQ_API_KEY` and `GEMINI_API_KEY` in Supabase Edge Function secrets.
+
 In the output, you'll find options to open the app in a
 
 - [development build](https://docs.expo.dev/develop/development-builds/introduction/)

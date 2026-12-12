@@ -1,13 +1,17 @@
-import React, {useState} from 'react';
-import {Alert, Pressable, Switch, Text, View} from 'react-native';
+import React, {useEffect, useState} from 'react';
+import {Alert, Linking, Platform, Pressable, Switch, Text, View} from 'react-native';
 import {useDevice} from '../../contexts/DeviceContext';
 import {useAuth} from '../../contexts/AppContext';
+import {isRunningInExpoGo} from 'expo';
 import * as ImagePicker from 'expo-image-picker';
+import * as Notifications from 'expo-notifications';
+import {AndroidImportance} from 'expo-notifications';
 import {File,Paths} from 'expo-file-system';
 import Slider from '@react-native-community/slider';
 import {backgroundPresets, hueToHex, type BackgroundPreset} from '../../lib/theme';
 import {useTheme, Txt, Card, Button, Field, styles, err} from '../../components/ui';
 import {Screen} from '../../components/Screen';
+import {NotificationSharing} from '../../components/NotificationSharing';
 import {supabase} from '../../lib/supabase';
 import {saveRoomNames, type Snapshot} from '../../lib/api';
 import {Gesture} from '../../components/Gesture';
@@ -62,6 +66,65 @@ export default function Settings() {
   const loading = useDevice(s => s.loading);
   const mutate = useDevice(s => s.mutate);
   const {session, isDark, theme, background, setBackground, clockMode, clockModeReady, setClockMode} = useAuth();
+  const [notifStatus, setNotifStatus] = useState<string>('unknown');
+  const [photoStatus, setPhotoStatus] = useState<string>('unknown');
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        if (Platform.OS !== 'web') {
+          const n = await Notifications.getPermissionsAsync();
+          setNotifStatus(n.status);
+        }
+      } catch {}
+      try {
+        const p = await ImagePicker.getMediaLibraryPermissionsAsync();
+        setPhotoStatus(p.status);
+      } catch {}
+    })();
+  }, []);
+
+  async function requestNotificationAccess() {
+    try {
+      if (Platform.OS === 'web') {
+        Alert.alert('Push notifications', 'Device push notifications are available on the mobile app.');
+        return;
+      }
+      if (Platform.OS === 'android' && !isRunningInExpoGo()) {
+        try {
+          await Notifications.setNotificationChannelAsync('default', {
+            name: 'SmartRoom Reminders',
+            importance: AndroidImportance.HIGH,
+          });
+        } catch {}
+      }
+      const result = await Notifications.requestPermissionsAsync();
+      setNotifStatus(result.status);
+      if (result.status !== 'granted') {
+        Alert.alert('Notification access', 'Enable notifications in device settings to receive reminders.', [
+          {text: 'Cancel', style: 'cancel'},
+          {text: 'Open Settings', onPress: () => void Linking.openSettings()},
+        ]);
+      }
+    } catch (error) {
+      Alert.alert('Notification permission', err(error));
+    }
+  }
+
+  async function requestPhotoAccess() {
+    try {
+      const result = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      setPhotoStatus(result.status);
+      if (!result.granted) {
+        Alert.alert('Photo access', 'Allow photo library access in device settings to pick photos from your device or Google Photos.', [
+          {text: 'Cancel', style: 'cancel'},
+          {text: 'Open Settings', onPress: () => void Linking.openSettings()},
+        ]);
+      }
+    } catch (error) {
+      Alert.alert('Photo permission', err(error));
+    }
+  }
   const activeThemePreset = background?.themePreset;
   const activeHue = background?.kind === 'hue' ? background.hue : 210;
 
@@ -87,7 +150,21 @@ export default function Settings() {
 
   async function chooseBackgroundImage(){
     try{
-      const result=await ImagePicker.launchImageLibraryAsync({mediaTypes:['images'],allowsEditing:false,quality:0.9});
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      setPhotoStatus(permission.status);
+      if (!permission.granted) {
+        Alert.alert('Photo access needed', 'Allow SmartRoom to access your photos to choose a background from your gallery or Google Photos.', [
+          {text: 'Cancel', style: 'cancel'},
+          {text: 'Open Settings', onPress: () => void Linking.openSettings()},
+        ]);
+        return;
+      }
+      const result=await ImagePicker.launchImageLibraryAsync({
+        mediaTypes:['images'],
+        allowsEditing:false,
+        quality:0.9,
+        legacy: Platform.OS === 'android',
+      });
       if(!result.canceled&&result.assets[0]){
         const source=new File(result.assets[0].uri);
         const destination=new File(Paths.document,`smartroom-background-${Date.now()}${source.extension||'.jpg'}`);
@@ -210,6 +287,15 @@ export default function Settings() {
         </View>
         {background?.kind==='image'?<Txt muted>Photo background selected</Txt>:null}
       </Card>
+      <Card>
+        <Txt>App permissions</Txt>
+        <Txt muted>Allow notifications for reminders and photo library access (including Google Photos on Android).</Txt>
+        <View style={styles.row}>
+          <View style={{flex:1}}><Button label={notifStatus==='granted'?'Notifications: Allowed':'Allow notifications'} secondary={notifStatus==='granted'} onPress={()=>void requestNotificationAccess()}/></View>
+          <View style={{flex:1}}><Button label={photoStatus==='granted'?'Photos: Allowed':'Allow photos'} secondary={photoStatus==='granted'} onPress={()=>void requestPhotoAccess()}/></View>
+        </View>
+      </Card>
+      {session?.user.id ? <NotificationSharing userId={session.user.id} /> : null}
       <Card>
         <Txt>Account</Txt>
         <Txt muted>{session?.user.email ?? ''}</Txt>

@@ -7,16 +7,21 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
+import {Gesture, GestureDetector} from 'react-native-gesture-handler';
+import Animated, {FadeInDown, FadeOutDown, clamp, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring} from 'react-native-reanimated';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {useLocalSearchParams} from 'expo-router';
+import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useAuth} from '../../contexts/AppContext';
 import {useDevice} from '../../contexts/DeviceContext';
-import {useTheme, err} from '../../components/ui';
+import {cardSurfaceStyle, contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {Schedules} from '../../components/Schedules';
+import WorkoutPage from './workout';
+import SalaryPage from './salary';
 import {
   addDateDays,
   attendanceWorkedMinutes,
@@ -51,8 +56,7 @@ import {
 } from '../../components/CalendarEditors';
 
 const PURPLE = '#A855F7';
-type Section = 'dashboard' | 'calendar' | 'attendance' | 'automation';
-type CalendarView = 'month' | 'week' | 'day';
+type Section = 'dashboard' | 'calendar' | 'automation' | 'workout' | 'salary';
 type EventReminder = {id: string; event_id: string; offset_minutes: number; enabled: boolean};
 type AttendanceRecord = {
   id: string;
@@ -147,7 +151,7 @@ function minutesLabel(minutes: number) {
 
 function Card({children, style}: {children: React.ReactNode; style?: object}) {
   const t = useTheme();
-  return <View style={[styles.card, {backgroundColor: t.card, borderColor: t.line}, style]}>{children}</View>;
+  return <View style={[styles.card, cardSurfaceStyle(t, 18), style]}>{children}</View>;
 }
 
 function ActionButton({label, icon, onPress, secondary = false, compact = false}: {
@@ -158,11 +162,12 @@ function ActionButton({label, icon, onPress, secondary = false, compact = false}
   compact?: boolean;
 }) {
   const t = useTheme();
+  const fg = secondary ? t.text : contrastOn(t.accent);
   return (
     <Pressable onPress={onPress} accessibilityRole="button"
-      style={[styles.actionButton, compact && styles.compactButton, {backgroundColor: secondary ? t.soft : PURPLE, borderColor: t.line}]}>
-      {icon ? <Ionicons name={icon} size={16} color={secondary ? t.text : '#FFFFFF'} /> : null}
-      <Text style={{color: secondary ? t.text : '#FFFFFF', fontWeight: '700', fontSize: compact ? 12 : 14}}>{label}</Text>
+      style={[styles.actionButton, compact && styles.compactButton, {backgroundColor: secondary ? t.soft : t.accent, borderColor: t.line}]}>
+      {icon ? <Ionicons name={icon} size={16} color={fg} /> : null}
+      <Text style={{color: fg, fontWeight: '700', fontSize: compact ? 12 : 14}}>{label}</Text>
     </Pressable>
   );
 }
@@ -171,10 +176,10 @@ function FilterChip({label, active, onPress}: {label: string; active: boolean; o
   const t = useTheme();
   return (
     <Pressable onPress={onPress} style={[styles.filterChip, {
-      backgroundColor: active ? `${PURPLE}24` : t.card,
-      borderColor: active ? PURPLE : t.line,
+      backgroundColor: active ? withAlpha(t.accent, 0.16) : withAlpha(t.card, 0.72),
+      borderColor: active ? t.accent : t.line,
     }]}>
-      <Text style={{color: active ? PURPLE : t.muted, fontWeight: '700', fontSize: 12}}>{label}</Text>
+      <Text style={{color: active ? t.accent : t.muted, fontWeight: '700', fontSize: 12}}>{label}</Text>
     </Pressable>
   );
 }
@@ -224,6 +229,38 @@ function AttendanceBadge({status}: {status: AttendanceStatus}) {
   );
 }
 
+function AttendanceSummaryCard({month, counts, workedMinutes}: {
+  month: string;
+  counts: Record<AttendanceStatus, number>;
+  workedMinutes: number;
+}) {
+  const t = useTheme();
+  return (
+    <Card>
+      <View style={styles.rowBetween}>
+        <View style={{gap: 3}}>
+          <Text style={[styles.sectionTitle, {color: t.text}]}>Attendance summary · {month}</Text>
+          <Text style={[styles.mutedText, {color: t.muted}]}>Attendance is shown on calendar dates.</Text>
+        </View>
+      </View>
+      <View style={styles.attendanceSummary}>
+        {ATTENDANCE_STATUSES.map(item => (
+          <View key={item.id} style={styles.summaryItem}>
+            <View style={[styles.statusDot, {backgroundColor: STATUS_COLORS[item.id]}]} />
+            <Text style={[styles.mutedText, {color: t.muted}]}>{item.label}</Text>
+            <Text style={[styles.summaryCount, {color: t.text}]}>{counts[item.id]}</Text>
+          </View>
+        ))}
+        <View style={styles.summaryItem}>
+          <Ionicons name="time-outline" size={13} color={t.accent} />
+          <Text style={[styles.mutedText, {color: t.muted}]}>Worked</Text>
+          <Text style={[styles.summaryCount, {color: t.text}]}>{minutesLabel(workedMinutes)}</Text>
+        </View>
+      </View>
+    </Card>
+  );
+}
+
 function EmptyState({title, description, icon = 'calendar-outline'}: {
   title: string;
   description: string;
@@ -240,29 +277,41 @@ function EmptyState({title, description, icon = 'calendar-outline'}: {
 }
 
 export default function CalendarPage() {
-  const {section: routeSection, preset, seed} = useLocalSearchParams<{
+  const {section: routeSection, preset, seed, routineId, routineName} = useLocalSearchParams<{
     section?: string;
     preset?: string;
     seed?: string;
+    routineId?: string;
+    routineName?: string;
   }>();
-  const initialSection: Section = routeSection === 'automation' ? 'automation' : 'dashboard';
+  const initialSection: Section = routeSection === 'attendance'
+    ? 'calendar'
+    : routeSection === 'dashboard' || routeSection === 'automation' || routeSection === 'workout' || routeSection === 'salary'
+    ? routeSection
+    : 'calendar';
   return (
     <CalendarContent
-      key={JSON.stringify([initialSection, preset, seed])}
+      key={JSON.stringify([initialSection, preset, seed, routineId, routineName])}
       initialSection={initialSection}
       preset={preset}
       seed={seed}
+      routineId={routineId}
+      routineName={routineName}
     />
   );
 }
 
-function CalendarContent({initialSection, preset, seed}: {
+function CalendarContent({initialSection, preset, seed, routineId, routineName}: {
   initialSection: Section;
   preset?: string;
   seed?: string;
+  routineId?: string;
+  routineName?: string;
 }) {
   const t = useTheme();
-  const {session} = useAuth();
+  const router = useRouter();
+  const {session, background} = useAuth();
+  const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const deviceData = useDevice(state => state.data);
   const deviceBusy = useDevice(state => state.busy || !state.cloudReady);
   const deviceLoading = useDevice(state => state.loading);
@@ -272,7 +321,6 @@ function CalendarContent({initialSection, preset, seed}: {
   const deviceLoad = useDevice(state => state.load);
   const userId = session?.user.id;
   const [section, setSection] = useState<Section>(initialSection);
-  const [calendarView, setCalendarView] = useState<CalendarView>('month');
   const [selectedDate, setSelectedDate] = useState(todayInManila());
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
@@ -301,7 +349,62 @@ function CalendarContent({initialSection, preset, seed}: {
     offset: 0,
     browserNotifications: false,
   });
+  const {height: windowHeight} = useWindowDimensions();
   const [scheduleReminderSaving, setScheduleReminderSaving] = useState(false);
+  const [fabOpen, setFabOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const DRAWER_WIDTH = 176;
+  const minDrawerTop = 72;
+  const maxDrawerTop = Math.max(140, windowHeight - 280);
+  const drawerProgress = useSharedValue(0);
+  const dragStart = useSharedValue(0);
+  const drawerTop = useSharedValue(Math.round(windowHeight * 0.34));
+  const dragTopStart = useSharedValue(Math.round(windowHeight * 0.34));
+  const handleDragging = useSharedValue(0);
+  const fabProgress = useDerivedValue(() => withSpring(fabOpen ? 1 : 0, {damping: 18, stiffness: 260}));
+  const fabIconStyle = useAnimatedStyle(() => ({
+    transform: [{rotate: `${fabProgress.get() * 45}deg`}],
+  }));
+  const setDrawer = useCallback((open: boolean) => {
+    setDrawerOpen(open);
+    drawerProgress.set(withSpring(open ? 1 : 0, {damping: 20, stiffness: 240, overshootClamping: true}));
+  }, [drawerProgress]);
+  const drawerPan = useMemo(() => Gesture.Pan()
+    .activeOffsetX([-8, 8])
+    .onStart(() => {
+      dragStart.set(drawerProgress.get());
+    })
+    .onUpdate(event => {
+      drawerProgress.set(clamp(dragStart.get() - event.translationX / DRAWER_WIDTH, 0, 1));
+    })
+    .onEnd(event => {
+      const shouldOpen = event.velocityX < -200 || (event.velocityX <= 200 && drawerProgress.get() > 0.4);
+      drawerProgress.set(withSpring(shouldOpen ? 1 : 0, {damping: 20, stiffness: 240, overshootClamping: true}));
+      runOnJS(setDrawerOpen)(shouldOpen);
+    }), [dragStart, drawerProgress]);
+  const handleMovePan = useMemo(() => Gesture.Pan()
+    .activateAfterLongPress(3000)
+    .onStart(() => {
+      dragTopStart.set(drawerTop.get());
+      handleDragging.set(withSpring(1, {damping: 16, stiffness: 280}));
+    })
+    .onUpdate(event => {
+      drawerTop.set(clamp(dragTopStart.get() + event.translationY, minDrawerTop, maxDrawerTop));
+    })
+    .onFinalize(() => {
+      handleDragging.set(withSpring(0, {damping: 16, stiffness: 280}));
+    }), [dragTopStart, drawerTop, handleDragging, maxDrawerTop, minDrawerTop]);
+  const drawerGesture = useMemo(() => Gesture.Race(handleMovePan, drawerPan), [drawerPan, handleMovePan]);
+  const drawerStyle = useAnimatedStyle(() => ({
+    top: drawerTop.get(),
+    transform: [{translateX: (1 - drawerProgress.get()) * DRAWER_WIDTH}],
+  }));
+  const handleScaleStyle = useAnimatedStyle(() => ({
+    transform: [{scale: 1 + handleDragging.get() * 0.14}],
+  }));
+  const handleIconStyle = useAnimatedStyle(() => ({
+    transform: [{rotate: `${drawerProgress.get() * 180}deg`}],
+  }));
   const [scheduleReminderVisible, setScheduleReminderVisible] = useState(false);
   const [nowTimestamp, setNowTimestamp] = useState(0);
   const today = todayInManila();
@@ -355,22 +458,13 @@ function CalendarContent({initialSection, preset, seed}: {
   }, [loadData]);
 
   const gridDays = useMemo(() => monthGridDays(selectedDate), [selectedDate]);
-  const weekDays = useMemo(() => {
-    const weekday = new Date(`${selectedDate}T12:00:00Z`).getUTCDay();
-    const first = addDateDays(selectedDate, -weekday);
-    return Array.from({length: 7}, (_, index) => addDateDays(first, index));
-  }, [selectedDate]);
-  const viewDays = useMemo(
-    () => calendarView === 'month' ? gridDays : calendarView === 'week' ? weekDays : [selectedDate],
-    [calendarView, gridDays, selectedDate, weekDays],
-  );
   const occurrenceResult = useMemo(() => {
     try {
-      return {occurrences: occurrencesForDates(viewDays, events, schedules), error: ''};
+      return {occurrences: occurrencesForDates(gridDays, events, schedules), error: ''};
     } catch (error) {
       return {occurrences: [] as CalendarOccurrence[], error: err(error)};
     }
-  }, [viewDays, events, schedules]);
+  }, [gridDays, events, schedules]);
   const {first: firstOfMonth, last: lastOfMonth} = monthDateRange(selectedDate);
   const monthOccurrencesResult = useMemo(() => {
     try {
@@ -659,20 +753,7 @@ function CalendarContent({initialSection, preset, seed}: {
     }
   };
 
-  const requestNotificationPermission = async () => {
-    if (typeof Notification === 'undefined') {
-      Alert.alert('Browser notifications unavailable', 'You can still use in-app reminders while SmartRoom is open.');
-      return false;
-    }
-    try {
-      const permission = await Notification.requestPermission();
-      if (permission !== 'granted') Alert.alert('Notifications not enabled', 'In-app reminders remain available while SmartRoom is open.');
-      return permission === 'granted';
-    } catch (error) {
-      Alert.alert('Could not enable notifications', err(error));
-      return false;
-    }
-  };
+  const requestNotificationPermission = async () => false;
 
   const saveScheduleReminder = async (draft: ScheduleReminderDraft) => {
     if (!userId || !reminderSchedule) return;
@@ -681,7 +762,7 @@ function CalendarContent({initialSection, preset, seed}: {
       const {error} = await supabase.from('workout_schedules').update({
         reminder_enabled: draft.enabled,
         reminder_offset_minutes: draft.offset,
-        browser_notifications: draft.browserNotifications,
+        browser_notifications: false,
       }).eq('id', reminderSchedule.id).eq('owner_id', userId);
       if (error) throw error;
       setScheduleReminderVisible(false);
@@ -695,60 +776,38 @@ function CalendarContent({initialSection, preset, seed}: {
   };
 
   const selectedAttendance = attendanceByDate.get(selectedDate);
+  const embeddedSection = section === 'workout' || section === 'salary';
+  const calendarSection = !embeddedSection;
   return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: t.bg}]}>
-      <View style={[styles.header, {borderColor: t.line}]}>
-        <View style={{flex: 1}}>
-          <Text style={[styles.pageTitle, {color: t.text}]}>Calendar</Text>
-          <Text style={[styles.mutedText, {color: t.muted}]}>Asia/Manila · events, attendance, and reminders</Text>
-        </View>
-        {section !== 'automation' ? (
-          <Pressable accessibilityLabel="Add event" onPress={() => openNewEvent()} style={styles.addButton}>
-            <Ionicons name="add" size={23} color="#FFFFFF" />
-          </Pressable>
-        ) : null}
-      </View>
+    <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg}]}>
 
-      <View style={styles.sectionTabs}>
-        {([
-          ['dashboard', 'Overview', 'grid-outline'],
-          ['calendar', 'Calendar', 'calendar-outline'],
-          ['attendance', 'Attendance', 'time-outline'],
-          ['automation', 'Automation', 'flash-outline'],
-        ] as [Section, string, React.ComponentProps<typeof Ionicons>['name']][]).map(([id, label, icon]) => (
-          <Pressable key={id} onPress={() => setSection(id)} style={[
-            styles.sectionTab,
-            section === id && {backgroundColor: `${PURPLE}22`},
-          ]}>
-            <Ionicons name={icon} size={16} color={section === id ? PURPLE : t.muted} />
-            <Text style={{color: section === id ? PURPLE : t.muted, fontWeight: '700', fontSize: 12}}>{label}</Text>
-          </Pressable>
-        ))}
-      </View>
-
-      {loadError ? (
+      {calendarSection && loadError ? (
         <View style={[styles.errorBox, {borderColor: t.bad}]}>
           <Text style={{color: t.bad, fontWeight: '700'}}>Calendar data could not be loaded.</Text>
           <Text style={{color: t.muted, marginTop: 4}}>{loadError}</Text>
           <ActionButton label="Try again" icon="refresh" secondary onPress={() => void loadData()} />
         </View>
       ) : null}
-      {actionError ? (
+      {calendarSection && actionError ? (
         <Pressable onPress={() => setActionError('')} style={[styles.errorBox, {borderColor: t.bad}]}>
           <Text style={{color: t.bad, fontWeight: '700'}}>{actionError}</Text>
           <Text style={{color: t.muted, marginTop: 4}}>Tap to dismiss</Text>
         </Pressable>
       ) : null}
-      {relevantError ? (
+      {calendarSection && relevantError ? (
         <View style={[styles.errorBox, {borderColor: t.bad}]}>
           <Text style={{color: t.bad, fontWeight: '700'}}>Schedule display error</Text>
           <Text style={{color: t.muted, marginTop: 4}}>{relevantError}</Text>
         </View>
       ) : null}
 
-      {loading && !events.length && !attendance.length ? (
+      {section === 'workout' ? (
+        <WorkoutPage embedded initialRoutineId={routineId} initialRoutineName={routineName} />
+      ) : null}
+      {section === 'salary' ? <SalaryPage embedded /> : null}
+      {calendarSection && loading && !events.length && !attendance.length ? (
         <View style={styles.loading}><ActivityIndicator color={PURPLE} /><Text style={{color: t.muted}}>Loading your calendar…</Text></View>
-      ) : (
+      ) : calendarSection ? (
         <ScrollView
           contentContainerStyle={styles.content}
           refreshControl={<RefreshControl
@@ -767,7 +826,6 @@ function CalendarContent({initialSection, preset, seed}: {
                   <Text style={[styles.sectionTitle, {color: t.text}]}>Today</Text>
                   <Text style={[styles.mutedText, {color: t.muted}]}>{weekdayLabel(today)} · {formatManilaDate(`${today}T00:00:00+08:00`)}</Text>
                 </View>
-                <ActionButton label="Attendance" icon="time-outline" secondary compact onPress={() => openAttendance(today)} />
               </View>
               {todayOccurrences.length ? todayOccurrences.map(item => (
                 <EventRow key={item.id} occurrence={item}
@@ -812,84 +870,64 @@ function CalendarContent({initialSection, preset, seed}: {
 
               <Card>
                 <View style={styles.rowBetween}>
-                  <Text style={[styles.sectionTitle, {color: t.text}]}>Upcoming reminders</Text>
-                  <Ionicons name="notifications-outline" size={19} color={PURPLE} />
-                </View>
-                {upcomingReminders.length ? upcomingReminders.map(item => (
-                  <View key={item.id} style={[styles.reminderRow, {borderColor: t.line}]}>
-                    <View style={{flex: 1, gap: 3}}>
-                      <Text style={[styles.eventTitle, {color: t.text}]}>{item.title}</Text>
-                      <Text style={[styles.eventMeta, {color: t.muted}]}>{item.description}</Text>
-                    </View>
-                    <Text style={[styles.eventTime, {color: PURPLE}]}>
-                      {formatManilaDate(item.at.toISOString())} · {formatManilaClock(item.at.toISOString())}
+                  <View style={{flex: 1, gap: 3}}>
+                    <Text style={[styles.sectionTitle, {color: t.text}]}>Reminders & workout logs</Text>
+                    <Text style={[styles.mutedText, {color: t.muted}]}>
+                      {upcomingReminders.length} upcoming reminder{upcomingReminders.length === 1 ? '' : 's'} · {sessions.filter(item => item.status === 'completed').length} completed workouts
                     </Text>
                   </View>
-                )) : <Text style={[styles.mutedText, {color: t.muted}]}>No reminders enabled for upcoming events or workouts.</Text>}
-                <Text style={[styles.hint, {color: t.muted}]}>In-app and browser timers run only while SmartRoom is open. No background push service is configured.</Text>
-              </Card>
-
-              <Card>
-                <View style={styles.rowBetween}>
-                  <Text style={[styles.sectionTitle, {color: t.text}]}>Recent workout history</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>{sessions.filter(item => item.status === 'completed').length} total</Text>
+                  <ActionButton label="Notifications" icon="notifications-outline" secondary compact
+                    onPress={() => router.push({pathname: '/activity', params: {section: 'notifications'}})} />
                 </View>
-                {sessions.filter(item => item.status === 'completed').slice(0, 5).length ? sessions.filter(item => item.status === 'completed').slice(0, 5).map(item => (
-                  <View key={item.id} style={[styles.historyRow, {borderColor: t.line}]}>
-                    <View style={{flex: 1}}>
-                      <Text style={[styles.eventTitle, {color: t.text}]}>{item.routine_name}</Text>
-                      <Text style={[styles.eventMeta, {color: t.muted}]}>{formatManilaDate(item.started_at)}</Text>
-                    </View>
-                    <Text style={[styles.eventTime, {color: PURPLE}]}>{Math.round(item.duration_seconds / 60)} min</Text>
-                  </View>
-                )) : <Text style={[styles.mutedText, {color: t.muted}]}>No completed workout sessions yet.</Text>}
               </Card>
             </>
           ) : null}
 
           {section === 'calendar' ? (
             <>
-              <View style={styles.calendarToolbar}>
-                <View style={styles.dateNavigator}>
-                  <Pressable accessibilityLabel="Previous calendar period" onPress={() => setSelectedDate(current => shiftCalendarDate(current, calendarView, -1))} style={styles.navButton}>
-                    <Ionicons name="chevron-back" size={20} color={t.text} />
-                  </Pressable>
-                  <Text style={[styles.sectionTitle, {color: t.text, textAlign: 'center', flex: 1}]}>
-                    {calendarView === 'day' ? `${weekdayLabel(selectedDate)}, ${monthLabel(selectedDate)} ${dayNumber(selectedDate)}` : monthLabel(selectedDate)}
-                  </Text>
-                  <Pressable accessibilityLabel="Next calendar period" onPress={() => setSelectedDate(current => shiftCalendarDate(current, calendarView, 1))} style={styles.navButton}>
-                    <Ionicons name="chevron-forward" size={20} color={t.text} />
-                  </Pressable>
-                </View>
-                <ActionButton label="Today" secondary compact onPress={() => setSelectedDate(today)} />
-              </View>
-              <View style={styles.viewTabs}>
-                {(['month', 'week', 'day'] as CalendarView[]).map(view => (
-                  <FilterChip key={view} label={view[0].toUpperCase() + view.slice(1)} active={calendarView === view} onPress={() => setCalendarView(view)} />
-                ))}
-              </View>
               <View style={styles.filterRow}>
                 {EVENT_FILTERS.map(type => (
                   <FilterChip key={type} label={type} active={filter[type]}
                     onPress={() => setFilter(current => ({...current, [type]: !current[type]}))} />
                 ))}
               </View>
-              {calendarView === 'month' ? (
-                <View style={[styles.monthGrid, {borderColor: t.line}]}>
+              <View style={styles.calendarToolbar}>
+                <View style={styles.dateNavigator}>
+                  <Pressable accessibilityLabel="Previous month" onPress={() => setSelectedDate(current => shiftCalendarDate(current, 'month', -1))} style={styles.navButton}>
+                    <Ionicons name="chevron-back" size={20} color={t.text} />
+                  </Pressable>
+                  <Text style={[styles.sectionTitle, {color: t.text, textAlign: 'center', flex: 1}]}>
+                    {monthLabel(selectedDate)}
+                  </Text>
+                  <Pressable accessibilityLabel="Next month" onPress={() => setSelectedDate(current => shiftCalendarDate(current, 'month', 1))} style={styles.navButton}>
+                    <Ionicons name="chevron-forward" size={20} color={t.text} />
+                  </Pressable>
+                </View>
+                <ActionButton label="Today" secondary compact onPress={() => setSelectedDate(today)} />
+              </View>
+              <Card style={styles.monthCard}>
+                <View style={styles.monthGrid}>
                   {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => (
                     <Text key={day} style={[styles.weekdayHeader, {color: t.muted}]}>{day}</Text>
                   ))}
                   {gridDays.map(date => {
                     const isOutside = date.slice(0, 7) !== selectedDate.slice(0, 7);
                     const selected = date === selectedDate;
+                    const isToday = date === today;
                     const dateOccurrences = occurrenceResult.occurrences.filter(item => item.id.endsWith(`:${date}`)
                       && filter[item.eventType]);
                     const record = attendanceByDate.get(date);
                     return (
                       <Pressable key={date} accessibilityRole="button" accessibilityLabel={`${date}${record ? `, ${record.status}` : ''}`}
                         onPress={() => setSelectedDate(date)}
-                        style={[styles.monthDay, {borderColor: t.line, backgroundColor: selected ? `${PURPLE}24` : 'transparent'}]}>
-                        <Text style={{color: isOutside ? t.muted : selected ? PURPLE : t.text, fontWeight: selected ? '800' : '500'}}>{dayNumber(date)}</Text>
+                        style={[
+                          styles.monthDay,
+                          {
+                            borderColor: selected ? t.accent : isToday ? t.line : 'transparent',
+                            backgroundColor: selected ? withAlpha(t.accent, 0.18) : 'transparent',
+                          },
+                        ]}>
+                        <Text style={{color: isOutside ? t.muted : selected ? t.accent : t.text, fontWeight: selected || isToday ? '800' : '500', fontSize: 13}}>{dayNumber(date)}</Text>
                         <View style={styles.dotsRow}>
                           {dateOccurrences.slice(0, 3).map(item => <View key={item.id} style={[styles.eventDot, {backgroundColor: item.color}]} />)}
                           {dateOccurrences.length > 3 ? <Text style={{color: t.muted, fontSize: 9}}>+{dateOccurrences.length - 3}</Text> : null}
@@ -899,137 +937,51 @@ function CalendarContent({initialSection, preset, seed}: {
                     );
                   })}
                 </View>
-              ) : null}
-              {calendarView === 'week' ? (
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.weekRail}>
-                  {weekDays.map(date => (
-                    <Pressable key={date} onPress={() => setSelectedDate(date)} style={[
-                      styles.weekDayButton,
-                      {backgroundColor: date === selectedDate ? `${PURPLE}24` : t.card, borderColor: date === selectedDate ? PURPLE : t.line},
-                    ]}>
-                      <Text style={{color: t.muted, fontSize: 11}}>{weekdayLabel(date, true)}</Text>
-                      <Text style={{color: date === selectedDate ? PURPLE : t.text, fontSize: 17, fontWeight: '800'}}>{dayNumber(date)}</Text>
-                      {attendanceByDate.has(date) ? <View style={[styles.eventDot, {backgroundColor: STATUS_COLORS[attendanceByDate.get(date)!.status]}]} /> : null}
-                    </Pressable>
-                  ))}
-                </ScrollView>
-              ) : null}
-              {calendarView === 'day' ? (
-                <Card>
-                  <Text style={[styles.sectionTitle, {color: t.text}]}>{weekdayLabel(selectedDate)}, {monthLabel(selectedDate)} {dayNumber(selectedDate)}</Text>
-                  {attendanceByDate.get(selectedDate) ? (
-                    <View style={styles.rowBetween}>
-                      <AttendanceBadge status={attendanceByDate.get(selectedDate)!.status} />
-                      <Text style={[styles.mutedText, {color: t.muted}]}>{minutesLabel(attendanceByDate.get(selectedDate)!.worked_minutes)}</Text>
-                    </View>
-                  ) : null}
-                  <ActionButton label="Mark attendance" icon="time-outline" secondary onPress={() => openAttendance(selectedDate)} />
-                </Card>
-              ) : null}
-              <View style={styles.rowBetween}>
-                <Text style={[styles.sectionTitle, {color: t.text}]}>
-                  {calendarView === 'week' ? 'This week' : calendarView === 'day' ? 'Events and schedules' : `Selected · ${selectedDate}`}
-                </Text>
-                <ActionButton label="Add" icon="add" compact onPress={() => openNewEvent(selectedDate)} />
-              </View>
-              {attendanceByDate.get(selectedDate) && calendarView !== 'day' ? (
-                <Pressable onPress={() => openAttendance(selectedDate)} style={[styles.attendanceRow, {backgroundColor: `${STATUS_COLORS[attendanceByDate.get(selectedDate)!.status]}18`, borderColor: `${STATUS_COLORS[attendanceByDate.get(selectedDate)!.status]}55`}]}>
-                  <Ionicons name="time-outline" size={17} color={STATUS_COLORS[attendanceByDate.get(selectedDate)!.status]} />
-                  <Text style={{color: t.text, fontWeight: '700', flex: 1}}>
-                    Attendance · {ATTENDANCE_STATUSES.find(item => item.id === attendanceByDate.get(selectedDate)!.status)?.label}
-                  </Text>
-                  <Text style={{color: t.muted, fontSize: 12}}>{minutesLabel(attendanceByDate.get(selectedDate)!.worked_minutes)}</Text>
-                </Pressable>
-              ) : null}
-              {calendarView === 'week' ? weekDays.map(date => {
-                const dayEvents = occurrenceResult.occurrences.filter(item =>
-                  item.id.endsWith(`:${date}`) && filter[item.eventType],
-                );
-                const record = attendanceByDate.get(date);
-                return (
-                  <View key={date} style={styles.weekGroup}>
-                    <Pressable onPress={() => setSelectedDate(date)} style={styles.rowBetween}>
-                      <Text style={[styles.sectionTitle, {color: date === selectedDate ? PURPLE : t.text}]}>
-                        {weekdayLabel(date)}, {monthLabel(date)} {dayNumber(date)}
-                      </Text>
-                      {record ? <AttendanceBadge status={record.status} /> : null}
-                    </Pressable>
-                    {dayEvents.length ? dayEvents.map(item => (
-                      <EventRow key={item.id} occurrence={item}
-                        onEdit={() => item.event && openEditEvent(item.event)}
-                        onReminder={() => item.schedule && openScheduleReminder(item.schedule)} />
-                    )) : <Text style={[styles.mutedText, {color: t.muted}]}>No events or workout schedules</Text>}
+              </Card>
+              <AttendanceSummaryCard
+                month={monthLabel(selectedDate)}
+                counts={attendanceCounts}
+                workedMinutes={workedMinutes}
+              />
+              <Card>
+                <View style={styles.rowBetween}>
+                  <View style={{gap: 5}}>
+                    <Text style={[styles.sectionTitle, {color: t.text}]}>Selected date · {selectedDate}</Text>
+                    {selectedAttendance ? <AttendanceBadge status={selectedAttendance.status} /> : (
+                      <Text style={[styles.mutedText, {color: t.muted}]}>No attendance recorded</Text>
+                    )}
                   </View>
-                );
-              }) : selectedOccurrences.length ? selectedOccurrences.map(item => (
+                  {selectedAttendance ? (
+                    <ActionButton label="Edit" icon="create-outline" compact
+                      onPress={() => openAttendance(selectedDate)} />
+                  ) : null}
+                </View>
+                {selectedAttendance ? (
+                  <>
+                    <Text style={[styles.mutedText, {color: t.muted}]}>
+                      {selectedAttendance.time_in ? `In ${formatManilaClock(selectedAttendance.time_in)}` : 'No time in'}
+                      {' · '}
+                      {selectedAttendance.time_out ? `Out ${formatManilaClock(selectedAttendance.time_out)}` : 'No time out'}
+                    </Text>
+                    <Text style={[styles.mutedText, {color: t.muted}]}>
+                      Worked {minutesLabel(selectedAttendance.worked_minutes)} · Break {selectedAttendance.break_minutes} min
+                    </Text>
+                    {selectedAttendance.notes ? <Text style={[styles.mutedText, {color: t.muted}]}>{selectedAttendance.notes}</Text> : null}
+                  </>
+                ) : null}
+              </Card>
+              <View style={styles.rowBetween}>
+                <Text style={[styles.sectionTitle, {color: t.text}]}>{`Selected · ${selectedDate}`}</Text>
+              </View>
+              {selectedOccurrences.length ? selectedOccurrences.map(item => (
                 <EventRow key={item.id} occurrence={item}
                   onEdit={() => item.event && openEditEvent(item.event)}
                   onReminder={() => item.schedule && openScheduleReminder(item.schedule)} />
               )) : <EmptyState title="No events on this date" description="Add an event or workout schedule to see it here." />}
               <Text style={[styles.hint, {color: t.muted}]}>Workout schedules are displayed from Home Workout records and are not copied into calendar events.</Text>
-              {calendarView === 'month' && monthOccurrencesResult.occurrences.some(item => item.event?.recurrence !== 'none') ? (
+              {monthOccurrencesResult.occurrences.some(item => item.event?.recurrence !== 'none') ? (
                 <Text style={[styles.hint, {color: t.muted}]}>Editing or deleting a repeating event applies to its entire series.</Text>
               ) : null}
-            </>
-          ) : null}
-
-          {section === 'attendance' ? (
-            <>
-              <View style={styles.calendarToolbar}>
-                <View style={styles.dateNavigator}>
-                  <Pressable accessibilityLabel="Previous month" onPress={() => setSelectedDate(current => shiftCalendarDate(current, 'month', -1))} style={styles.navButton}>
-                    <Ionicons name="chevron-back" size={20} color={t.text} />
-                  </Pressable>
-                  <Text style={[styles.sectionTitle, {color: t.text, flex: 1, textAlign: 'center'}]}>{monthLabel(selectedDate)}</Text>
-                  <Pressable accessibilityLabel="Next month" onPress={() => setSelectedDate(current => shiftCalendarDate(current, 'month', 1))} style={styles.navButton}>
-                    <Ionicons name="chevron-forward" size={20} color={t.text} />
-                  </Pressable>
-                </View>
-                <ActionButton label="Mark date" icon="add" compact onPress={() => openAttendance(selectedDate)} />
-              </View>
-              <View style={styles.statGrid}>
-                <Card style={styles.statCard}><Text style={[styles.statNumber, {color: PURPLE}]}>{attendanceCounts.present}</Text><Text style={[styles.mutedText, {color: t.muted}]}>Present</Text></Card>
-                <Card style={styles.statCard}><Text style={[styles.statNumber, {color: '#F59E0B'}]}>{attendanceCounts.late}</Text><Text style={[styles.mutedText, {color: t.muted}]}>Late</Text></Card>
-                <Card style={styles.statCard}><Text style={[styles.statNumber, {color: '#3B82F6'}]}>{attendanceCounts.leave}</Text><Text style={[styles.mutedText, {color: t.muted}]}>Leave</Text></Card>
-                <Card style={styles.statCard}><Text style={[styles.statNumber, {color: PURPLE}]}>{minutesLabel(workedMinutes)}</Text><Text style={[styles.mutedText, {color: t.muted}]}>Worked</Text></Card>
-              </View>
-              <View style={[styles.monthGrid, {borderColor: t.line}]}>
-                {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(day => <Text key={day} style={[styles.weekdayHeader, {color: t.muted}]}>{day}</Text>)}
-                {gridDays.map(date => {
-                  const record = attendanceByDate.get(date);
-                  const selected = date === selectedDate;
-                  return (
-                    <Pressable key={date} accessibilityRole="button" onPress={() => setSelectedDate(date)}
-                      style={[styles.monthDay, {borderColor: t.line, backgroundColor: selected ? `${PURPLE}24` : 'transparent'}]}>
-                      <Text style={{color: date.slice(0, 7) === selectedDate.slice(0, 7) ? selected ? PURPLE : t.text : t.muted, fontWeight: selected ? '800' : '500'}}>{dayNumber(date)}</Text>
-                      {record ? <View style={[styles.attendanceDot, {backgroundColor: STATUS_COLORS[record.status]}]} /> : null}
-                    </Pressable>
-                  );
-                })}
-              </View>
-              <View style={styles.rowBetween}>
-                <View style={{gap: 3}}>
-                  <Text style={[styles.sectionTitle, {color: t.text}]}>{selectedDate}</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>{weekdayLabel(selectedDate)}</Text>
-                </View>
-                <ActionButton label={attendanceByDate.has(selectedDate) ? 'Edit' : 'Mark'} icon="create-outline" compact onPress={() => openAttendance(selectedDate)} />
-              </View>
-              {selectedAttendance ? (
-                <Card>
-                  <View style={styles.rowBetween}>
-                    <AttendanceBadge status={selectedAttendance.status} />
-                    <Text style={[styles.eventTime, {color: PURPLE}]}>{minutesLabel(selectedAttendance.worked_minutes)}</Text>
-                  </View>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>
-                    {selectedAttendance.time_in ? `In ${formatManilaClock(selectedAttendance.time_in)}` : 'No time in'}
-                    {' · '}
-                    {selectedAttendance.time_out ? `Out ${formatManilaClock(selectedAttendance.time_out)}` : 'No time out'}
-                    {' · '}Break {selectedAttendance.break_minutes} min
-                  </Text>
-                  {selectedAttendance.notes ? <Text style={[styles.mutedText, {color: t.muted}]}>{selectedAttendance.notes}</Text> : null}
-                </Card>
-              ) : <EmptyState title="No attendance recorded" description="Choose Mark to record attendance for the selected date." icon="time-outline" />}
-              <Text style={[styles.hint, {color: t.muted}]}>Worked hours are calculated and stored as attendance data for future salary reporting; salary calculations are not included.</Text>
             </>
           ) : null}
 
@@ -1065,7 +1017,129 @@ function CalendarContent({initialSection, preset, seed}: {
             )
           ) : null}
         </ScrollView>
-      )}
+      ) : null}
+
+      {!embeddedSection ? (
+        <>
+          {fabOpen ? (
+            <Pressable
+              accessibilityLabel="Close quick add menu"
+              onPress={() => setFabOpen(false)}
+              style={styles.fabBackdrop}
+            />
+          ) : null}
+          <View pointerEvents="box-none" style={styles.fabContainer}>
+            {fabOpen ? (
+              <Animated.View entering={FadeInDown.duration(160)} exiting={FadeOutDown.duration(120)} style={styles.fabMenu}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setFabOpen(false);
+                    openNewEvent(section === 'dashboard' ? today : selectedDate);
+                  }}
+                  style={[styles.fabChoice, {backgroundColor: t.soft, borderColor: t.line}]}
+                >
+                  <Ionicons name="calendar-outline" size={18} color={t.accent} />
+                  <Text style={[styles.fabChoiceText, {color: t.text}]}>Add event</Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setFabOpen(false);
+                    openAttendance(section === 'dashboard' ? today : selectedDate);
+                  }}
+                  style={[styles.fabChoice, {backgroundColor: t.soft, borderColor: t.line}]}
+                >
+                  <Ionicons name="time-outline" size={18} color={t.accent} />
+                  <Text style={[styles.fabChoiceText, {color: t.text}]}>
+                    {selectedAttendance && section !== 'dashboard' ? 'Edit attendance' : 'Mark attendance'}
+                  </Text>
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setFabOpen(false);
+                    router.push({pathname: '/activity', params: {section: 'notifications'}});
+                  }}
+                  style={[styles.fabChoice, {backgroundColor: t.soft, borderColor: t.line}]}
+                >
+                  <Ionicons name="notifications-outline" size={18} color={t.accent} />
+                  <Text style={[styles.fabChoiceText, {color: t.text}]}>Add reminder</Text>
+                </Pressable>
+              </Animated.View>
+            ) : null}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={fabOpen ? 'Close add menu' : 'Open add menu'}
+              onPress={() => setFabOpen(open => !open)}
+              style={[styles.fabButton, {backgroundColor: t.accent}]}
+            >
+              <Animated.View style={fabIconStyle}>
+                <Ionicons name="add" size={28} color={contrastOn(t.accent)} />
+              </Animated.View>
+            </Pressable>
+          </View>
+        </>
+      ) : null}
+
+      {drawerOpen ? (
+        <Pressable
+          accessibilityLabel="Close module menu"
+          onPress={() => setDrawer(false)}
+          style={styles.fabBackdrop}
+        />
+      ) : null}
+
+      <GestureDetector gesture={drawerGesture}>
+        <Animated.View pointerEvents="box-none" style={[styles.drawerWrap, drawerStyle]}>
+          <Animated.View style={handleScaleStyle}>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={drawerOpen ? 'Collapse modules' : 'Expand modules'}
+              onPress={() => setDrawer(!drawerOpen)}
+              style={[styles.drawerHandle, {backgroundColor: t.soft, borderColor: t.line}]}
+            >
+              <Animated.View style={handleIconStyle}>
+                <Ionicons name="chevron-back" size={20} color={t.text} />
+              </Animated.View>
+            </Pressable>
+          </Animated.View>
+          <View style={[styles.drawerPanel, {width: DRAWER_WIDTH, backgroundColor: t.soft, borderColor: t.line}]}>
+            {([
+              ['calendar', 'Calendar', 'calendar-outline'],
+              ['workout', 'Workout', 'barbell-outline'],
+              ['automation', 'Automation', 'flash-outline'],
+              ['salary', 'Salary', 'wallet-outline'],
+              ['dashboard', 'Overview', 'grid-outline'],
+            ] as [Section, string, React.ComponentProps<typeof Ionicons>['name']][]).map(([id, label, icon]) => {
+              const active = section === id;
+              return (
+                <Pressable
+                  key={id}
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setFabOpen(false);
+                    setSection(id);
+                    setDrawer(false);
+                  }}
+                  style={[
+                    styles.drawerItem,
+                    {
+                      backgroundColor: active ? withAlpha(t.accent, 0.16) : 'transparent',
+                      borderColor: active ? t.accent : 'transparent',
+                    },
+                  ]}
+                >
+                  <Ionicons name={icon} size={18} color={active ? t.accent : t.muted} />
+                  <Text style={{color: active ? t.accent : t.text, fontWeight: active ? '700' : '600', fontSize: 13}}>
+                    {label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </Animated.View>
+      </GestureDetector>
 
       {eventEditorVisible && eventDraft ? (
         <CalendarEventEditor visible initial={eventDraft} saving={eventSaving}
@@ -1095,8 +1169,8 @@ const styles = StyleSheet.create({
   pageTitle: {fontSize: 23, fontWeight: '800'},
   mutedText: {fontSize: 13, lineHeight: 18},
   addButton: {width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 14, backgroundColor: PURPLE},
-  sectionTabs: {flexDirection: 'row', gap: 7, padding: 10, paddingHorizontal: 14},
-  sectionTab: {flex: 1, minHeight: 39, borderRadius: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6},
+  sectionGrid: {flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingTop: 10, paddingBottom: 8, paddingHorizontal: 16, width: '100%', maxWidth: 850, alignSelf: 'center'},
+  sectionTab: {flexBasis: '31%', flexGrow: 1, paddingHorizontal: 10, minHeight: 38, borderRadius: 14, borderWidth: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6},
   content: {paddingHorizontal: 16, paddingTop: 6, paddingBottom: 110, gap: 13, width: '100%', maxWidth: 850, alignSelf: 'center'},
   loading: {flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12},
   errorBox: {marginHorizontal: 16, marginTop: 7, padding: 12, borderWidth: 1, borderRadius: 12},
@@ -1116,7 +1190,6 @@ const styles = StyleSheet.create({
   summaryCount: {marginLeft: 'auto', fontSize: 13, fontWeight: '800'},
   reminderRow: {flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 7, borderBottomWidth: StyleSheet.hairlineWidth},
   historyRow: {flexDirection: 'row', alignItems: 'center', paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth},
-  weekGroup: {gap: 8, paddingVertical: 9},
   eventRow: {flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11, paddingHorizontal: 12, borderWidth: 1, borderRadius: 13, backgroundColor: 'transparent'},
   eventStripe: {width: 4, alignSelf: 'stretch', borderRadius: 3},
   eventHeading: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 7},
@@ -1129,18 +1202,89 @@ const styles = StyleSheet.create({
   calendarToolbar: {flexDirection: 'row', alignItems: 'center', gap: 9},
   dateNavigator: {flex: 1, flexDirection: 'row', alignItems: 'center', gap: 5},
   navButton: {width: 33, height: 36, alignItems: 'center', justifyContent: 'center'},
-  viewTabs: {flexDirection: 'row', gap: 7},
   filterRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 7},
-  monthGrid: {flexDirection: 'row', flexWrap: 'wrap', borderLeftWidth: StyleSheet.hairlineWidth, borderTopWidth: StyleSheet.hairlineWidth},
-  weekdayHeader: {width: '14.2857%', textAlign: 'center', paddingVertical: 7, fontSize: 11, fontWeight: '700'},
-  monthDay: {width: '14.2857%', minHeight: 69, padding: 5, borderRightWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, alignItems: 'center', gap: 3},
+  monthCard: {padding: 10},
+  monthGrid: {flexDirection: 'row', flexWrap: 'wrap'},
+  weekdayHeader: {width: '14.28%', textAlign: 'center', paddingVertical: 6, fontSize: 11, fontWeight: '700'},
+  monthDay: {width: '14.28%', minHeight: 58, padding: 4, borderRadius: 12, borderWidth: 1, alignItems: 'center', justifyContent: 'flex-start', gap: 3},
   dotsRow: {height: 8, flexDirection: 'row', alignItems: 'center', gap: 3},
   eventDot: {width: 6, height: 6, borderRadius: 3},
   attendanceDot: {width: 6, height: 6, borderRadius: 3, marginTop: 1},
-  weekRail: {gap: 7, paddingVertical: 2},
-  weekDayButton: {minWidth: 48, minHeight: 61, borderWidth: 1, borderRadius: 12, padding: 7, alignItems: 'center', justifyContent: 'center', gap: 4},
   emptyState: {alignItems: 'center', justifyContent: 'center', gap: 9, padding: 24, borderWidth: 1, borderRadius: 16, borderStyle: 'dashed'},
   statusBadge: {alignSelf: 'flex-start', borderRadius: 16, paddingHorizontal: 10, paddingVertical: 6},
-  attendanceRow: {flexDirection: 'row', alignItems: 'center', gap: 8, padding: 11, borderWidth: 1, borderRadius: 12},
   hint: {fontSize: 11, lineHeight: 17},
+  fabBackdrop: {...StyleSheet.absoluteFill, backgroundColor: '#00000044'},
+  drawerWrap: {
+    position: 'absolute',
+    right: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    zIndex: 20,
+  },
+  drawerHandle: {
+    width: 30,
+    height: 54,
+    borderTopLeftRadius: 27,
+    borderBottomLeftRadius: 27,
+    borderWidth: 1,
+    borderRightWidth: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    shadowOffset: {width: -2, height: 2},
+    elevation: 5,
+  },
+  drawerPanel: {
+    borderTopLeftRadius: 22,
+    borderBottomLeftRadius: 22,
+    borderWidth: 1,
+    borderRightWidth: 0,
+    padding: 10,
+    gap: 6,
+    shadowColor: '#000000',
+    shadowOpacity: 0.22,
+    shadowRadius: 12,
+    shadowOffset: {width: -4, height: 4},
+    elevation: 6,
+  },
+  drawerItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  fabContainer: {position: 'absolute', right: 18, bottom: 84, alignItems: 'flex-end', gap: 10},
+  fabMenu: {alignItems: 'flex-end', gap: 8},
+  fabChoice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 20,
+    borderWidth: 1,
+    shadowColor: '#000000',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: {width: 0, height: 4},
+    elevation: 5,
+  },
+  fabChoiceText: {fontSize: 13, fontWeight: '700'},
+  fabButton: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    shadowOffset: {width: 0, height: 4},
+    elevation: 6,
+  },
 });

@@ -1,6 +1,8 @@
 import React, {useCallback, useEffect, useMemo, useState} from 'react';
 import {
   ActivityIndicator,
+  Alert,
+  Modal,
   Platform,
   Pressable,
   RefreshControl,
@@ -11,13 +13,15 @@ import {
   View,
 } from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
+import {Image as ExpoImage} from 'expo-image';
+import * as ImagePicker from 'expo-image-picker';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useFocusEffect} from 'expo-router';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {useAuth} from '../../contexts/AppContext';
-import {useTheme} from '../../components/ui';
+import {cardSurfaceStyle, contrastOn, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {todayInManila} from '../../lib/calendarModel';
 import {
@@ -33,7 +37,6 @@ import {
   type SalaryType,
 } from '../../lib/salaryModel';
 
-const PURPLE = '#A855F7';
 type LeavePolicy = 'paid' | 'unpaid';
 type AdjustmentType = 'allowance' | 'bonus' | 'deduction' | 'manual_adjustment' | 'overtime_approval';
 type SalarySettings = {
@@ -66,18 +69,38 @@ type SettingsDraft = {
   overtimeMultiplier: string;
 };
 type AdjustmentDraft = {type: AdjustmentType; amount: string; overtimeHours: string; description: string};
+type ClosedDeal = {
+  id: string;
+  owner_id: string;
+  client_name: string;
+  deal_amount: number | string;
+  commission_rate: number | string;
+  commission_amount: number | string;
+  proof_path: string;
+  closed_at: string;
+};
+
+const COMMISSION_RATE = 0.2;
+
+function nextPayrollDate(today: string) {
+  const [y, m, d] = today.split('-').map(Number);
+  if (d <= 5) return `${y}-${String(m).padStart(2, '0')}-05`;
+  if (d <= 20) return `${y}-${String(m).padStart(2, '0')}-20`;
+  const next = new Date(Date.UTC(y, m, 5));
+  return `${next.getUTCFullYear()}-${String(next.getUTCMonth() + 1).padStart(2, '0')}-05`;
+}
 
 const emptySettings: SettingsDraft = {
-  salaryType: 'hourly',
-  baseRate: '',
-  cutoffFrequency: 'weekly',
+  salaryType: 'daily',
+  baseRate: '500',
+  cutoffFrequency: 'semi_monthly',
   cutoffAnchor: '',
   currencyCode: 'PHP',
-  standardHours: '',
+  standardHours: '8',
   monthlyWorkdays: '',
   paidLeavePolicy: '',
   deductAbsences: null,
-  expectedStartTime: '',
+  expectedStartTime: '09:00',
   lateDeduction: '0',
   overtimeMultiplier: '',
 };
@@ -226,8 +249,8 @@ function Chips<T extends string>({
         return (
           <Pressable key={option.id} onPress={() => onChange(option.id)} accessibilityRole="button"
             accessibilityState={{selected}}
-            style={[styles.chip, {backgroundColor: selected ? `${PURPLE}25` : t.soft, borderColor: selected ? PURPLE : t.line}]}>
-            <Text style={{color: selected ? PURPLE : t.text, fontSize: 13, fontWeight: selected ? '700' : '500'}}>
+            style={[styles.chip, {backgroundColor: selected ? withAlpha(t.accent, 0.16) : t.soft, borderColor: selected ? t.accent : t.line}]}>
+            <Text style={{color: selected ? t.accent : t.text, fontSize: 13, fontWeight: selected ? '700' : '500'}}>
               {option.label}
             </Text>
           </Pressable>
@@ -275,17 +298,19 @@ function ActionButton({
   secondary?: boolean;
 }) {
   const t = useTheme();
+  const fg = secondary ? t.text : contrastOn(t.accent);
   return (
     <Pressable onPress={onPress} disabled={disabled}
-      style={[styles.action, {backgroundColor: secondary ? t.soft : PURPLE, borderColor: secondary ? t.line : PURPLE, opacity: disabled ? 0.5 : 1}]}>
-      <Text style={{color: secondary ? t.text : '#FFFFFF', fontWeight: '700', textAlign: 'center'}}>{label}</Text>
+      style={[styles.action, {backgroundColor: secondary ? t.soft : t.accent, borderColor: secondary ? t.line : t.accent, opacity: disabled ? 0.5 : 1}]}>
+      <Text style={{color: fg, fontWeight: '700', textAlign: 'center'}}>{label}</Text>
     </Pressable>
   );
 }
 
-export default function SalaryPage() {
+export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}) {
   const t = useTheme();
-  const {session} = useAuth();
+  const {session, background} = useAuth();
+  const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const ownerId = session?.user.id;
   const [settings, setSettings] = useState<SalarySettings | null>(null);
   const [draft, setDraft] = useState<SettingsDraft>(emptySettings);
@@ -300,6 +325,13 @@ export default function SalaryPage() {
   const [saving, setSaving] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
+  const [deals, setDeals] = useState<ClosedDeal[]>([]);
+  const [dealProofUrls, setDealProofUrls] = useState<Record<string, string>>({});
+  const [dealClient, setDealClient] = useState('');
+  const [dealAmount, setDealAmount] = useState('');
+  const [dealProofUri, setDealProofUri] = useState('');
+  const [dealSaving, setDealSaving] = useState(false);
+  const [previewProofUrl, setPreviewProofUrl] = useState('');
 
   const loadData = useCallback(async (background = false) => {
     if (!ownerId) {
@@ -341,6 +373,28 @@ export default function SalaryPage() {
         return loadedPeriods.find(period => period.start_date <= currentDate && period.end_date >= currentDate)?.id
           ?? loadedPeriods[0]?.id ?? '';
       });
+      const dealsResult = await supabase.from('salary_closed_deals')
+        .select('*')
+        .eq('owner_id', ownerId)
+        .order('closed_at', {ascending: false})
+        .limit(100);
+      if (!dealsResult.error) {
+        const loadedDeals = (dealsResult.data ?? []) as ClosedDeal[];
+        setDeals(loadedDeals);
+        const paths = loadedDeals.map(item => item.proof_path).filter(Boolean);
+        if (paths.length) {
+          const signed: Record<string, string> = {};
+          for (const path of paths) {
+            if (path.startsWith('http') || path.startsWith('file:') || path.startsWith('content:')) {
+              signed[path] = path;
+            } else {
+              const {data: urlData} = await supabase.storage.from('salary-proofs').createSignedUrl(path, 3600);
+              if (urlData?.signedUrl) signed[path] = urlData.signedUrl;
+            }
+          }
+          setDealProofUrls(signed);
+        }
+      }
       setActionError('');
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : String(error));
@@ -408,6 +462,89 @@ export default function SalaryPage() {
   const updateDraft = <K extends keyof SettingsDraft>(key: K, value: SettingsDraft[K]) => {
     setDraft(current => ({...current, [key]: value}));
   };
+
+  async function pickDealProof() {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Photo access needed', 'Allow photo access to attach proof of transaction.');
+        return;
+      }
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.8,
+        legacy: Platform.OS === 'android',
+      });
+      if (!result.canceled && result.assets[0]) {
+        setDealProofUri(result.assets[0].uri);
+      }
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function saveClosedDeal() {
+    if (!ownerId) return;
+    const client = dealClient.trim();
+    const numericAmount = Number(dealAmount);
+    if (!client) {
+      setActionError('Enter the name of the client.');
+      return;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      setActionError('Enter a valid closed deal amount.');
+      return;
+    }
+    setDealSaving(true);
+    setActionError('');
+    try {
+      let proofPath = '';
+      if (dealProofUri) {
+        const storagePath = `${ownerId}/${Date.now()}.jpg`;
+        const fileRes = await fetch(dealProofUri);
+        const blob = await fileRes.blob();
+        const {error: uploadError} = await supabase.storage
+          .from('salary-proofs')
+          .upload(storagePath, blob, {contentType: 'image/jpeg', upsert: false});
+        proofPath = uploadError ? dealProofUri : storagePath;
+      }
+      const {error: insertError} = await supabase.from('salary_closed_deals').insert({
+        owner_id: ownerId,
+        client_name: client,
+        deal_amount: numericAmount,
+        commission_rate: COMMISSION_RATE,
+        proof_path: proofPath,
+      });
+      if (insertError) throw insertError;
+      setDealClient('');
+      setDealAmount('');
+      setDealProofUri('');
+      await loadData(true);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDealSaving(false);
+    }
+  }
+
+  async function removeClosedDeal(deal: ClosedDeal) {
+    if (!ownerId) return;
+    setDealSaving(true);
+    try {
+      if (deal.proof_path && !deal.proof_path.startsWith('file:') && !deal.proof_path.startsWith('http')) {
+        await supabase.storage.from('salary-proofs').remove([deal.proof_path]);
+      }
+      const {error} = await supabase.from('salary_closed_deals')
+        .delete().eq('id', deal.id).eq('owner_id', ownerId);
+      if (error) throw error;
+      await loadData(true);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setDealSaving(false);
+    }
+  }
 
   async function saveSettings() {
     if (!ownerId) return;
@@ -628,17 +765,19 @@ export default function SalaryPage() {
     await loadData(true);
   }
 
-  return (
-    <SafeAreaView edges={['top', 'left', 'right']} style={{flex: 1, backgroundColor: t.bg}}>
-      <View style={[styles.header, {borderColor: t.line}]}>
-        <View style={{flex: 1}}>
-          <Text style={[styles.eyebrow, {color: PURPLE}]}>SMARTROOM · PAYROLL</Text>
-          <Text accessibilityRole="header" style={[styles.pageTitle, {color: t.text}]}>Salary</Text>
+  const pageContent = (
+    <>
+      {!embedded ? (
+        <View style={[styles.header, {borderColor: t.line}]}>
+          <View style={{flex: 1}}>
+            <Text style={[styles.eyebrow, {color: t.accent}]}>SMARTROOM · PAYROLL</Text>
+            <Text accessibilityRole="header" style={[styles.pageTitle, {color: t.text}]}>Salary</Text>
+          </View>
+          <Ionicons name="wallet-outline" size={24} color={t.accent} />
         </View>
-        <Ionicons name="wallet-outline" size={24} color={PURPLE} />
-      </View>
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} tintColor={PURPLE} colors={[PURPLE]} />}>
+      ) : null}
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled"
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={refresh} tintColor={t.accent} colors={[t.accent]} />}>
         {loadError ? <View style={[styles.notice, {borderColor: t.bad}]}>
           <Text style={{color: t.bad}}>{loadError}</Text>
         </View> : null}
@@ -646,10 +785,12 @@ export default function SalaryPage() {
           <Text style={{color: t.bad}}>{actionError}</Text>
         </View> : null}
 
-        <View style={[styles.card, {backgroundColor: t.card, borderColor: t.line}]}>
-          <SectionTitle title="Earnings dashboard" detail="Estimates update from your saved attendance." />
+        <View style={[styles.card, cardSurfaceStyle(t, 18)]}>
+          <SectionTitle title="Earnings dashboard" detail="₱500/day · 9:00 AM – 6:00 PM (Mon–Fri) · Cutoff 1st & 15th · Payroll 5th & 20th" />
           <View style={styles.metrics}>
-            <Metric label="Estimated earnings" value={money(estimatedTotal, currency)} color={PURPLE} />
+            <Metric label="Estimated earnings" value={money(estimatedTotal + deals.reduce((sum, d) => sum + amount(d.commission_amount), 0), currency)} color={t.accent} />
+            <Metric label="20% Commissions" value={money(deals.reduce((sum, d) => sum + amount(d.commission_amount), 0), currency)} color={t.good} />
+            <Metric label="Next payroll" value={dateLabel(nextPayrollDate(todayInManila()))} />
             <Metric label="Current cutoff net" value={money(
               periods.find(period => period.start_date <= todayInManila() && period.end_date >= todayInManila())?.net_pay ?? 0,
               currency,
@@ -664,12 +805,83 @@ export default function SalaryPage() {
             <View style={styles.breakdownRow}><Text style={[styles.breakdownLabel, {color: t.muted}]}>Deductions</Text><Text style={[styles.breakdownValue, {color: t.text}]}>−{money(selectedPeriod.deductions, currency)}</Text></View>
             <View style={[styles.breakdownRow, styles.netRow, {borderColor: t.line}]}>
               <Text style={[styles.breakdownLabel, {color: t.text, fontWeight: '700'}]}>Estimated net</Text>
-              <Text style={[styles.netValue, {color: PURPLE}]}>{money(selectedPeriod.net_pay, currency)}</Text>
+              <Text style={[styles.netValue, {color: t.accent}]}>{money(selectedPeriod.net_pay, currency)}</Text>
             </View>
           </View> : <Text style={[styles.muted, {color: t.muted}]}>Set up pay rules to start your first cutoff.</Text>}
         </View>
 
-        <View style={[styles.card, {backgroundColor: t.card, borderColor: t.line}]}>
+        <View style={[styles.card, cardSurfaceStyle(t, 18)]}>
+          <SectionTitle title="Closed deals · 20% commission" detail="Add client deals with transaction proof." />
+          <Input
+            label="Name of client"
+            value={dealClient}
+            onChange={setDealClient}
+            placeholder="Client name"
+          />
+          <Input
+            label="Deal amount"
+            value={dealAmount}
+            onChange={setDealAmount}
+            placeholder="0.00"
+            keyboardType="decimal-pad"
+          />
+          {Number(dealAmount) > 0 ? (
+            <Text style={[styles.label, {color: t.good}]}>
+              20% Commission: {money(Number(dealAmount) * COMMISSION_RATE, currency)}
+            </Text>
+          ) : null}
+          <View style={styles.buttonRow}>
+            <ActionButton
+              label={dealProofUri ? 'Change proof photo' : 'Attach proof of transaction'}
+              secondary
+              onPress={() => void pickDealProof()}
+            />
+            <ActionButton
+              label={dealSaving ? 'Saving…' : 'Save closed deal'}
+              disabled={dealSaving}
+              onPress={() => void saveClosedDeal()}
+            />
+          </View>
+          {dealProofUri ? (
+            <Pressable onPress={() => setPreviewProofUrl(dealProofUri)} style={[styles.proofPreviewRow, {borderColor: t.line}]}>
+              <ExpoImage source={{uri: dealProofUri}} style={styles.proofThumb} contentFit="cover" />
+              <Text style={[styles.muted, {color: t.muted, flex: 1}]}>Proof attached · tap to preview</Text>
+              <Pressable onPress={() => setDealProofUri('')} hitSlop={8}>
+                <Ionicons name="close-circle" size={20} color={t.muted} />
+              </Pressable>
+            </Pressable>
+          ) : null}
+          {deals.length ? deals.map(deal => {
+            const proofSrc = dealProofUrls[deal.proof_path] || (deal.proof_path.startsWith('http') || deal.proof_path.startsWith('file:') ? deal.proof_path : '');
+            return (
+              <View key={deal.id} style={[styles.adjustmentRow, {borderColor: t.line}]}>
+                {proofSrc ? (
+                  <Pressable onPress={() => setPreviewProofUrl(proofSrc)}>
+                    <ExpoImage source={{uri: proofSrc}} style={styles.proofThumb} contentFit="cover" />
+                  </Pressable>
+                ) : (
+                  <View style={[styles.proofThumb, {backgroundColor: t.soft, alignItems: 'center', justifyContent: 'center'}]}>
+                    <Ionicons name="receipt-outline" size={18} color={t.muted} />
+                  </View>
+                )}
+                <View style={{flex: 1, gap: 2}}>
+                  <Text style={[styles.adjustmentTitle, {color: t.text}]}>{deal.client_name}</Text>
+                  <Text style={[styles.muted, {color: t.muted}]}>
+                    Deal {money(deal.deal_amount, currency)} · {dateLabel(deal.closed_at.slice(0, 10))}
+                  </Text>
+                </View>
+                <Text style={[styles.breakdownValue, {color: t.good}]}>
+                  +{money(deal.commission_amount, currency)}
+                </Text>
+                <Pressable accessibilityLabel="Delete closed deal" onPress={() => void removeClosedDeal(deal)} hitSlop={8}>
+                  <Ionicons name="trash-outline" size={18} color={t.muted} />
+                </Pressable>
+              </View>
+            );
+          }) : <Text style={[styles.muted, {color: t.muted}]}>No closed deals recorded yet.</Text>}
+        </View>
+
+        <View style={[styles.card, cardSurfaceStyle(t, 18)]}>
           <SectionTitle title="Salary calculator" detail="Attendance is read from Calendar; saved rules calculate pay on the server." />
           <Text style={[styles.label, {color: t.muted}]}>Salary type</Text>
           <Chips options={[
@@ -732,11 +944,11 @@ export default function SalaryPage() {
         </View>
 
         {selectedPeriod ? (
-          <View style={[styles.card, {backgroundColor: t.card, borderColor: t.line}]}>
+          <View style={[styles.card, cardSurfaceStyle(t, 18)]}>
             <SectionTitle title="Cutoff review" detail={`${dateRangeLabel(selectedPeriod)} · ${selectedPeriod.status.toUpperCase()}${selectedPeriod.is_estimate ? ' · ESTIMATE' : ''}`} />
-            {selectedPeriod.is_estimate ? <View style={[styles.estimateBadge, {backgroundColor: `${PURPLE}20`}]}>
-              <Ionicons name="information-circle-outline" color={PURPLE} size={17} />
-              <Text style={{color: PURPLE, flex: 1, fontSize: 12}}>
+            {selectedPeriod.is_estimate ? <View style={[styles.estimateBadge, {backgroundColor: withAlpha(t.accent, 0.14)}]}>
+              <Ionicons name="information-circle-outline" color={t.accent} size={17} />
+              <Text style={{color: t.accent, flex: 1, fontSize: 12}}>
                 Estimate only. Review attendance, rules, and adjustments before finalizing.
               </Text>
             </View> : null}
@@ -751,7 +963,7 @@ export default function SalaryPage() {
               <Metric label="Overtime earnings" value={money(selectedPeriod.overtime_earnings, currency)} />
               <Metric label="Allowances / bonuses" value={`${money(selectedPeriod.allowances, currency)} / ${money(selectedPeriod.bonuses, currency)}`} />
               <Metric label="Deductions" value={money(selectedPeriod.deductions, currency)} />
-              <Metric label="Net pay" value={money(selectedPeriod.net_pay, currency)} color={PURPLE} />
+              <Metric label="Net pay" value={money(selectedPeriod.net_pay, currency)} color={t.accent} />
             </View>
             <Text style={[styles.headingSmall, {color: t.text}]}>Deduction breakdown</Text>
             <View style={styles.payBreakdown}>
@@ -826,7 +1038,7 @@ export default function SalaryPage() {
           </View>
         ) : null}
 
-        <View style={[styles.card, {backgroundColor: t.card, borderColor: t.line}]}>
+        <View style={[styles.card, cardSurfaceStyle(t, 18)]}>
           <SectionTitle title="Income reports" detail="Monthly and yearly totals use saved cutoff snapshots." />
           <Text style={[styles.headingSmall, {color: t.text}]}>Monthly net earnings</Text>
           {monthlyTotals.length ? <View style={styles.chart}>
@@ -834,7 +1046,7 @@ export default function SalaryPage() {
               <View key={item.month} style={styles.chartColumn}>
                 <Text style={[styles.chartAmount, {color: t.muted}]}>{money(item.total, currency)}</Text>
                 <View style={[styles.chartTrack, {backgroundColor: t.soft}]}>
-                  <View style={[styles.chartBar, {height: `${Math.max(4, item.total / chartMax * 100)}%`, backgroundColor: PURPLE}]} />
+                  <View style={[styles.chartBar, {height: `${Math.max(4, item.total / chartMax * 100)}%`, backgroundColor: t.accent}]} />
                 </View>
                 <Text style={[styles.chartLabel, {color: t.muted}]}>{item.month.slice(5)}</Text>
               </View>
@@ -854,7 +1066,7 @@ export default function SalaryPage() {
             value={cutoffFilter} onChange={setCutoffFilter} />
           {visiblePeriods.length ? visiblePeriods.slice(0, 50).map(period => (
             <Pressable key={period.id} onPress={() => setSelectedPeriodId(period.id)}
-              style={[styles.historyRow, {borderColor: selectedPeriodId === period.id ? PURPLE : t.line, backgroundColor: selectedPeriodId === period.id ? `${PURPLE}15` : t.soft}]}>
+              style={[styles.historyRow, {borderColor: selectedPeriodId === period.id ? t.accent : t.line, backgroundColor: selectedPeriodId === period.id ? withAlpha(t.accent, 0.1) : t.soft}]}>
               <View style={{flex: 1}}>
                 <Text style={[styles.adjustmentTitle, {color: t.text}]}>{dateRangeLabel(period)}</Text>
                 <Text style={[styles.muted, {color: t.muted}]}>
@@ -865,22 +1077,36 @@ export default function SalaryPage() {
               <Text style={[styles.breakdownValue, {color: t.text}]}>{money(period.net_pay, currency)}</Text>
             </Pressable>
           )) : <Text style={[styles.muted, {color: t.muted}]}>No cutoff records match these filters.</Text>}
-          {loading ? <ActivityIndicator color={PURPLE} /> : null}
+          {loading ? <ActivityIndicator color={t.accent} /> : null}
         </View>
 
         <Text style={[styles.footer, {color: t.muted}]}>
           Calculations use your configured rules and recorded attendance only. No statutory tax or premium rates are assumed.
         </Text>
       </ScrollView>
-    </SafeAreaView>
+
+      <Modal visible={Boolean(previewProofUrl)} transparent animationType="fade" onRequestClose={() => setPreviewProofUrl('')}>
+        <View style={styles.proofModalBackdrop}>
+          <Pressable accessibilityLabel="Close proof preview" onPress={() => setPreviewProofUrl('')} style={styles.proofModalClose}>
+            <Ionicons name="close" size={28} color="#FFFFFF" />
+          </Pressable>
+          {previewProofUrl ? (
+            <ExpoImage source={{uri: previewProofUrl}} style={styles.proofModalImage} contentFit="contain" />
+          ) : null}
+        </View>
+      </Modal>
+    </>
   );
+  if (embedded) return <View style={{flex: 1, backgroundColor: screenBg}}>{pageContent}</View>;
+  return <SafeAreaView edges={['top', 'left', 'right']} style={{flex: 1, backgroundColor: screenBg}}>{pageContent}</SafeAreaView>;
 }
 
 const styles = StyleSheet.create({
+  scroll: {flex: 1, width: '100%'},
   header: {paddingHorizontal: 20, paddingTop: 10, paddingBottom: 12, borderBottomWidth: 1, flexDirection: 'row', alignItems: 'center'},
   eyebrow: {fontSize: 10, fontWeight: '700', letterSpacing: 1},
   pageTitle: {fontSize: 27, fontWeight: '800', letterSpacing: -0.5},
-  content: {padding: 16, paddingBottom: 110, gap: 12, width: '100%', maxWidth: 640, alignSelf: 'center'},
+  content: {flexGrow: 1, padding: 16, paddingBottom: 110, gap: 12, width: '100%', maxWidth: 640, alignSelf: 'center'},
   card: {borderWidth: 1, borderRadius: 18, padding: 14, gap: 12},
   sectionTitle: {gap: 3},
   heading: {fontSize: 17, fontWeight: '800'},
@@ -906,7 +1132,7 @@ const styles = StyleSheet.create({
   estimateBadge: {flexDirection: 'row', alignItems: 'center', gap: 7, borderRadius: 11, padding: 9},
   adjustmentRow: {flexDirection: 'row', alignItems: 'center', gap: 9, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth},
   adjustmentTitle: {fontSize: 13, fontWeight: '700', textTransform: 'capitalize'},
-  filterDates: {flexDirection: 'row', gap: 8},
+  filterDates: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   historyRow: {flexDirection: 'row', alignItems: 'center', gap: 10, padding: 11, borderWidth: 1, borderRadius: 12},
   chart: {height: 142, flexDirection: 'row', alignItems: 'stretch', justifyContent: 'space-between', gap: 5, paddingTop: 2},
   chartColumn: {flex: 1, minWidth: 0, alignItems: 'center', justifyContent: 'flex-end', gap: 5},
@@ -915,4 +1141,9 @@ const styles = StyleSheet.create({
   chartBar: {width: '100%', minHeight: 4, borderRadius: 8},
   chartLabel: {fontSize: 10},
   footer: {fontSize: 11, lineHeight: 16, textAlign: 'center', paddingHorizontal: 8},
+  proofPreviewRow: {flexDirection: 'row', alignItems: 'center', gap: 10, padding: 8, borderWidth: 1, borderRadius: 12},
+  proofThumb: {width: 44, height: 44, borderRadius: 10},
+  proofModalBackdrop: {flex: 1, backgroundColor: '#000000D9', justifyContent: 'center', alignItems: 'center', padding: 20},
+  proofModalClose: {position: 'absolute', top: 44, right: 20, zIndex: 10, padding: 8},
+  proofModalImage: {width: '100%', height: '78%'},
 });

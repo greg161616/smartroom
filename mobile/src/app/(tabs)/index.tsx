@@ -17,6 +17,14 @@ const presets = [
   {id: 'morning', title: 'Morning', detail: 'Lights on', icon: 'sunny-outline'},
   {id: 'countdown', title: 'Countdown', detail: 'Set timer', icon: 'timer-outline'},
 ] as const;
+const modules = [
+  {id: 'calendar', title: 'Calendar', detail: 'Events & attendance', icon: 'calendar-outline', onPress: () => router.push('/calendar')},
+  {id: 'workout', title: 'Workout', detail: 'Routines & logs', icon: 'barbell-outline', onPress: () => router.push({pathname: '/calendar', params: {section: 'workout'}})},
+  {id: 'salary', title: 'Salary', detail: 'Cutoff & pay', icon: 'wallet-outline', onPress: () => router.push({pathname: '/calendar', params: {section: 'salary'}})},
+  {id: 'notes', title: 'Notes', detail: 'Lists & ideas', icon: 'document-text-outline', onPress: () => router.push('/notes')},
+  {id: 'automation', title: 'Schedules', detail: 'Room timers', icon: 'flash-outline', onPress: () => router.push({pathname: '/calendar', params: {section: 'automation'}})},
+  {id: 'notifications', title: 'Notifications', detail: 'Reminders & logs', icon: 'notifications-outline', onPress: () => router.push({pathname: '/activity', params: {section: 'notifications'}})},
+] as const;
 const entrance = FadeInDown.duration(220).reduceMotion(ReduceMotion.System);
 const statusEntrance = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
 
@@ -111,6 +119,19 @@ export default function Home() {
                 <Text style={title}>Gestures</Text>
                 <Text style={[detail, home.capitalize]}>{gestureEnabled ? `${gestureMode} mode` : 'Disabled'}</Text>
               </MotionButton>
+            </View>
+          </View>
+
+          <View style={home.section}>
+            <Text accessibilityRole="header" style={[home.heading, {color: t.muted}]}>MODULES</Text>
+            <View style={home.grid}>
+              {modules.map(mod => (
+                <MotionButton key={mod.id} onPress={mod.onPress} style={[home.tile, card]}>
+                  <Ionicons name={mod.icon} size={19} color={t.accent}/>
+                  <Text style={title}>{mod.title}</Text>
+                  <Text style={detail}>{mod.detail}</Text>
+                </MotionButton>
+              ))}
             </View>
           </View>
 

@@ -1,0 +1,1295 @@
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
+import {
+  ActivityIndicator,
+  AppState,
+  FlatList,
+  Modal,
+  NativeScrollEvent,
+  NativeSyntheticEvent,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  useWindowDimensions,
+  View,
+} from 'react-native';
+import Animated, {cancelAnimation, clamp, type SharedValue, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
+import {GestureDetector, GestureHandlerRootView, usePanGesture, useTapGesture} from 'react-native-gesture-handler';
+import {scheduleOnRN} from 'react-native-worklets';
+import {Image as ExpoImage} from 'expo-image';
+import {CameraView, useCameraPermissions} from 'expo-camera';
+import type {CameraType} from 'expo-camera';
+import {Ionicons} from '@expo/vector-icons';
+import * as FileSystem from 'expo-file-system/legacy';
+import * as ImageManipulator from 'expo-image-manipulator';
+import * as ImagePicker from 'expo-image-picker';
+import {SafeAreaView} from 'react-native-safe-area-context';
+import {useAuth} from '../contexts/AppContext';
+import {contrastOn, useTheme, err} from './ui';
+import {supabase} from '../lib/supabase';
+import {momentsApi, uploadMomentImage} from '../lib/momentsApi';
+import {
+  discardComposerImage,
+  loadPendingMoments,
+  PendingMoment,
+  persistMomentImage,
+  removePendingMoment,
+  storePendingMoment,
+} from '../lib/momentsQueue';
+
+const PAGE_SIZE = 36;
+const MAX_COMPRESSED_BYTES = 300 * 1024;
+const MAX_STORED_BYTES = 2 * 1024 * 1024;
+
+type MomentRecord = {
+  id: string;
+  user_id: string;
+  object_key: string;
+  caption: string;
+  file_size: number;
+  mime_type: string;
+  is_favorite: boolean;
+  captured_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+type GalleryMoment = {
+  id: string;
+  caption: string;
+  capturedAt: string;
+  isFavorite: boolean;
+  fileSize: number;
+  mimeType: string;
+  objectKey?: string;
+  viewUrl?: string;
+  localUri?: string;
+  status: 'uploaded' | PendingMoment['status'];
+  progress?: number;
+  error?: string;
+  updatedAt?: string;
+};
+
+type GalleryRow = {key: string; label: string; items: GalleryMoment[]};
+type UploadUrlResult = {momentId: string; objectKey: string; uploadKey: string; uploadUrl?: string; alreadyUploaded?: boolean};
+type VerifyResult = {moment: MomentRecord; viewUrl: string; viewExpiresAt: number};
+type ViewUrlsResult = {urls: Record<string, {url: string; expiresAt: number}>};
+
+function createUuid() {
+  const bytes = new Uint8Array(16);
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) bytes[index] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = [...bytes].map(value => value.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function localDateKey(value: string) {
+  const date = new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+function dateLabel(value: string) {
+  return new Date(value).toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+}
+
+function timeLabel(value: string) {
+  return new Date(value).toLocaleTimeString(undefined, {
+    hour: 'numeric',
+    minute: '2-digit',
+  });
+}
+
+function recordToGallery(record: MomentRecord, viewUrl: string): GalleryMoment {
+  return {
+    id: record.id,
+    caption: record.caption,
+    capturedAt: record.captured_at,
+    isFavorite: record.is_favorite,
+    fileSize: record.file_size,
+    mimeType: record.mime_type,
+    objectKey: record.object_key,
+    viewUrl,
+    status: 'uploaded',
+    updatedAt: record.updated_at,
+  };
+}
+
+async function compressedFileSize(uri: string) {
+  if (Platform.OS === 'web') {
+    const response = await fetch(uri);
+    if (!response.ok) throw new Error('Could not inspect the compressed image.');
+    return (await response.blob()).size;
+  }
+  const info = await FileSystem.getInfoAsync(uri);
+  if (!info.exists || !info.size) throw new Error('Could not inspect the compressed image.');
+  return info.size;
+}
+
+async function compressImage(uri: string, originalWidth: number, originalHeight: number) {
+  const sourceWidth = originalWidth || originalHeight || 1600;
+  const sourceHeight = originalHeight || sourceWidth;
+  const cropSize = Math.min(sourceWidth, sourceHeight);
+  const crop = {
+    originX: Math.floor((sourceWidth - cropSize) / 2),
+    originY: Math.floor((sourceHeight - cropSize) / 2),
+    width: cropSize,
+    height: cropSize,
+  };
+  let width = Math.min(cropSize, 1600);
+  let candidateUri = '';
+  for (let attempt = 0; attempt < 7; attempt += 1) {
+    const quality = Math.max(0.42, 0.84 - attempt * 0.08);
+    const actions = [{crop}, {resize: {width: Math.round(width)}}];
+    const result = await ImageManipulator.manipulateAsync(uri, actions, {
+      compress: quality,
+      format: ImageManipulator.SaveFormat.JPEG,
+    });
+    let size: number;
+    try {
+      size = await compressedFileSize(result.uri);
+    } catch (error) {
+      await discardComposerImage(result.uri);
+      throw error;
+    }
+    if (candidateUri && candidateUri !== result.uri) await discardComposerImage(candidateUri);
+    candidateUri = result.uri;
+    if (size <= MAX_COMPRESSED_BYTES) return {uri: result.uri, fileSize: size};
+    width = Math.max(1, Math.round(width * 0.82));
+  }
+  await discardComposerImage(candidateUri);
+  throw new Error('Could not compress this photo below 300 KB. Choose a smaller image and try again.');
+}
+
+type MomentImageProps = {
+  item?: GalleryMoment;
+  userId: string;
+  refreshViewUrl: (item: GalleryMoment) => void;
+};
+
+function MomentCardImage({item, userId, refreshViewUrl}: MomentImageProps) {
+  const uri = item?.localUri || item?.viewUrl;
+  if (!item || !uri) return null;
+  return (
+    <ExpoImage
+      source={{uri, cacheKey: `moment-${userId}-${item.id}`}}
+      recyclingKey={item.id}
+      style={StyleSheet.absoluteFill}
+      contentFit="cover"
+      cachePolicy="disk"
+      onError={() => {
+        if (item.status === 'uploaded') void refreshViewUrl(item);
+      }}
+    />
+  );
+}
+
+function MomentStack({front, back, userId, capturing, refreshViewUrl}: {
+  front?: GalleryMoment;
+  back?: GalleryMoment;
+  userId: string;
+  capturing: boolean;
+  refreshViewUrl: (item: GalleryMoment) => void;
+}) {
+  const t = useTheme();
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      {(['back', 'front'] as const).map(position => {
+        const isFront = position === 'front';
+        const item = isFront ? front : back;
+        const uri = item?.localUri || item?.viewUrl;
+        return (
+          <View key={position} style={[styles.peekCard, isFront ? styles.peekFrontCard : styles.peekBackCard,
+            {backgroundColor: t.soft, borderColor: t.line}]}>
+            {uri ? (
+              <MomentCardImage item={item} userId={userId} refreshViewUrl={refreshViewUrl} />
+            ) : isFront ? (
+              <View style={styles.peekIconSlot}>
+                {capturing ? <ActivityIndicator color={t.text} size="small" /> : <Ionicons name="camera" size={22} color={t.text} />}
+              </View>
+            ) : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function DeckCard({index, size, travel, progress, ...imageProps}: MomentImageProps & {
+  index: number;
+  size: number;
+  travel: number;
+  progress: SharedValue<number>;
+}) {
+  const t = useTheme();
+  const pose = useAnimatedStyle(() => {
+    const offset = index - progress.get();
+    const behind = clamp(offset, 0, 1);
+    const leaving = clamp(offset, -1, 0);
+    return {
+      opacity: offset <= -1 || offset > 1 ? 0 : 1,
+      transform: [
+        {translateX: leaving * travel},
+        {translateY: -behind * size * 0.05},
+        {rotate: `${behind * 7 + leaving * 14}deg`},
+      ],
+    };
+  });
+  return (
+    <Animated.View pointerEvents="none" style={[styles.expandedCard, {
+      borderRadius: size * 0.12, borderColor: t.text, backgroundColor: t.soft,
+    }, pose]}>
+      <MomentCardImage {...imageProps} />
+    </Animated.View>
+  );
+}
+
+function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
+  items: GalleryMoment[];
+  index: number;
+  size: number;
+  userId: string;
+  refreshViewUrl: MomentImageProps['refreshViewUrl'];
+  onSelect: (index: number) => void;
+}) {
+  const {width} = useWindowDimensions();
+  const travel = (width + size) / 2 + size * 0.15;
+  const cameraIndex = items.length;
+  const progress = useSharedValue(index);
+  const start = useSharedValue(index);
+  useEffect(() => () => cancelAnimation(progress), [progress]);
+
+  function animateToPhoto(target: number) {
+    'worklet';
+    if (target === index) return;
+    progress.set(withTiming(target, {duration: 220}, finished => {
+      if (finished) scheduleOnRN(onSelect, target);
+    }));
+  }
+  const pan = usePanGesture({
+    enabled: items.length > 0,
+    activeOffsetX: [-8, 8],
+    failOffsetY: [-18, 18],
+    onActivate: () => {
+      'worklet';
+      cancelAnimation(progress);
+      start.set(progress.get());
+    },
+    onUpdate: event => {
+      'worklet';
+      progress.set(clamp(start.get() - event.translationX / travel, Math.max(0, index - 1), Math.min(cameraIndex, index + 1)));
+    },
+    onDeactivate: event => {
+      'worklet';
+      const projected = (start.get() - index) * travel - event.translationX - event.velocityX * 0.15;
+      const step = !event.canceled && Math.abs(projected) > size * 0.25 ? Math.sign(projected) : 0;
+      const target = clamp(index + step, 0, cameraIndex);
+      progress.set(withSpring(target, {stiffness: 280, damping: 30, overshootClamping: true}));
+      if (target !== index) scheduleOnRN(onSelect, target);
+    },
+  });
+  const tap = useTapGesture({
+    enabled: items.length > 0,
+    requireToFail: pan,
+    maxDistance: 8,
+    onActivate: () => {
+      'worklet';
+      animateToPhoto(index + 1);
+    },
+  });
+
+  const cardIndices = items.length === 0
+    ? [1, 0] // The empty viewer shows two placeholder cards.
+    : [index + 1, index, index - 1].filter(i => i >= 0 && i < items.length);
+
+  return (
+    <GestureHandlerRootView style={styles.viewerContent}>
+      <GestureDetector gesture={pan} touchAction="none">
+        <View style={styles.deckStage} accessible accessibilityRole="adjustable"
+          accessibilityLabel="Recent photos"
+          accessibilityValue={{text: items.length ? `Photo ${index + 1} of ${items.length}` : 'No recent photos'}}
+          accessibilityActions={[{name: 'increment', label: index + 1 === cameraIndex ? 'Open camera' : 'Next photo'}, {name: 'decrement', label: 'Previous photo'}]}
+          onAccessibilityAction={({nativeEvent}) => {
+            const step = nativeEvent.actionName === 'increment' ? 1 : nativeEvent.actionName === 'decrement' ? -1 : 0;
+            const target = clamp(index + step, 0, cameraIndex);
+            animateToPhoto(target);
+          }}>
+          <GestureDetector gesture={tap} touchAction="none">
+            <View style={{width: size, height: size}}>
+              {cardIndices.map(i => (
+                <DeckCard key={items[i]?.id ?? `empty-${i}`} item={items[i]} index={i} size={size}
+                  travel={travel} progress={progress} userId={userId} refreshViewUrl={refreshViewUrl} />
+              ))}
+            </View>
+          </GestureDetector>
+        </View>
+      </GestureDetector>
+    </GestureHandlerRootView>
+  );
+}
+
+export default function MomentsTab({
+  galleryVisible,
+  onCloseGallery,
+}: {
+  galleryVisible: boolean;
+  onCloseGallery: () => void;
+}) {
+  const t = useTheme();
+  const {session, background} = useAuth();
+  const userId = session?.user.id;
+  const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
+  const {width: windowWidth, height: windowHeight} = useWindowDimensions();
+  const gridWidth = Math.max(180, Math.min(windowWidth, 760) - 36);
+  const tileSize = (gridWidth - 16) / 3;
+  const viewerPhotoWidth = Math.max(0, Math.min(windowWidth - 32, 760));
+  const viewerPhotoHeight = Math.max(0, Math.min(windowHeight - 180, 860));
+  const cameraPreviewSize = Math.max(220, Math.min(windowWidth - 32, windowHeight * 0.56 || windowWidth - 32, 460));
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
+  const [moments, setMoments] = useState<GalleryMoment[]>([]);
+  const [pending, setPending] = useState<PendingMoment[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [error, setError] = useState('');
+  const [cameraVisible, setCameraVisible] = useState(false);
+  const [cameraFacing, setCameraFacing] = useState<CameraType>('back');
+  const [cameraReady, setCameraReady] = useState(false);
+  const [takingPhoto, setTakingPhoto] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [capturing, setCapturing] = useState(false);
+  const canTakePhoto = cameraReady && !cameraError && !capturing;
+  const [viewerScope, setViewerScope] = useState<'all' | 'recent'>('all');
+  const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const viewerListRef = useRef<FlatList<GalleryMoment>>(null);
+  const pendingAdvanceFrom = useRef<string | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const [deleteTarget, setDeleteTarget] = useState<GalleryMoment | null>(null);
+  const [busyAction, setBusyAction] = useState('');
+  const loadingRef = useRef(false);
+  const cameraRef = useRef<CameraView>(null);
+  const offsetRef = useRef(0);
+  const hasMoreRef = useRef(true);
+  const pendingRef = useRef<PendingMoment[]>([]);
+  const uploadLocksRef = useRef(new Set<string>());
+  const urlRefreshLocksRef = useRef(new Set<string>());
+  const generationRef = useRef(0);
+  const requestGenerationRef = useRef(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const updatePending = useCallback((id: string, changes: Partial<PendingMoment>) => {
+    setPending(current => {
+      const next = current.map(item => item.id === id ? {...item, ...changes} : item);
+      pendingRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const uploadPending = useCallback(async (item: PendingMoment) => {
+    if (!userId || uploadLocksRef.current.has(item.id)) return;
+    const generation = generationRef.current;
+    uploadLocksRef.current.add(item.id);
+    updatePending(item.id, {status: 'uploading', progress: 0, error: undefined});
+    try {
+      const upload = await momentsApi<UploadUrlResult>('/api/moments/upload-url', {
+        momentId: item.id,
+        mimeType: item.mimeType,
+        fileSize: item.fileSize,
+      });
+      if (upload.momentId !== item.id || !upload.objectKey || !upload.uploadKey) {
+        throw new Error('The server returned an invalid upload reservation.');
+      }
+      if (!upload.alreadyUploaded) {
+        if (!upload.uploadUrl) throw new Error('The server did not return an image upload URL.');
+        if (!item.localUri) throw new Error('The locally queued image could not be found.');
+        await uploadMomentImage(upload.uploadUrl, item.localUri, item.mimeType, progress => {
+          if (generation === generationRef.current) updatePending(item.id, {progress});
+        });
+      }
+      const verified = await momentsApi<VerifyResult>('/api/moments/verify', {
+        momentId: item.id,
+        objectKey: upload.objectKey,
+        uploadKey: upload.uploadKey,
+        mimeType: item.mimeType,
+        fileSize: item.fileSize,
+        caption: item.caption,
+        capturedAt: item.capturedAt,
+        fromCamera: item.fromCamera === true,
+      });
+      if (generation !== generationRef.current) return;
+      const uploaded = recordToGallery(verified.moment, verified.viewUrl);
+      offsetRef.current += 1;
+      setMoments(current => [uploaded, ...current.filter(moment => moment.id !== uploaded.id)]
+        .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt)));
+      try {
+        await removePendingMoment(userId, item);
+      } catch (cleanupError) {
+        setError(`Moment uploaded, but its local queued copy could not be removed: ${err(cleanupError)}`);
+        if (Platform.OS === 'web' && item.localUri.startsWith('blob:')) URL.revokeObjectURL(item.localUri);
+      }
+      setPending(current => {
+        const next = current.filter(entry => entry.id !== item.id);
+        pendingRef.current = next;
+        return next;
+      });
+    } catch (uploadError) {
+      if (generation !== generationRef.current) return;
+      const message = err(uploadError);
+      const failed: PendingMoment = {...item, status: 'failed', progress: 0, error: message};
+      updatePending(item.id, {status: 'failed', progress: 0, error: message});
+      try {
+        await storePendingMoment(userId, failed);
+      } catch (storageError) {
+        setError(`Upload failed and its retry state could not be saved: ${err(storageError)}`);
+      }
+    } finally {
+      uploadLocksRef.current.delete(item.id);
+    }
+  }, [updatePending, userId]);
+
+  const loadPage = useCallback(async (reset = false) => {
+    if (!userId) return;
+    if (reset && loadingRef.current) {
+      requestGenerationRef.current += 1;
+      loadingRef.current = false;
+    }
+    if (loadingRef.current || (!reset && !hasMoreRef.current)) return;
+    loadingRef.current = true;
+    const requestGeneration = requestGenerationRef.current;
+    const start = reset ? 0 : offsetRef.current;
+    setError('');
+    if (reset) setRefreshing(true);
+    else setLoading(true);
+    try {
+      const query = supabase
+        .from('moments')
+        .select('id,user_id,object_key,caption,file_size,mime_type,is_favorite,captured_at,created_at,updated_at')
+        .eq('user_id', userId)
+        .order('captured_at', {ascending: false})
+        .order('created_at', {ascending: false});
+      const {data, error: queryError} = await query.range(start, start + PAGE_SIZE - 1);
+      if (queryError) throw queryError;
+      const records = (data ?? []) as MomentRecord[];
+      const signed = records.length
+        ? await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {objectKeys: records.map(record => record.object_key)})
+        : {urls: {}};
+      const page = records.map(record => recordToGallery(record, signed.urls[record.object_key]?.url ?? ''));
+      if (requestGeneration !== requestGenerationRef.current) return;
+      setMoments(current => {
+        if (reset) return page;
+        const merged = new Map(current.map(moment => [moment.id, moment]));
+        page.forEach(moment => merged.set(moment.id, moment));
+        return [...merged.values()].sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt));
+      });
+      offsetRef.current = start + records.length;
+      hasMoreRef.current = records.length === PAGE_SIZE;
+      setHasMore(records.length === PAGE_SIZE);
+    } catch (loadError) {
+      if (requestGeneration === requestGenerationRef.current) setError(`Could not load moments: ${err(loadError)}`);
+    } finally {
+      if (requestGeneration === requestGenerationRef.current) {
+        loadingRef.current = false;
+        setLoading(false);
+        setRefreshing(false);
+      }
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    generationRef.current += 1;
+    const generation = generationRef.current;
+    requestGenerationRef.current += 1;
+    loadingRef.current = false;
+    offsetRef.current = 0;
+    hasMoreRef.current = true;
+    if (!userId) {
+      return;
+    }
+    const timeout = setTimeout(() => {
+      if (generation === generationRef.current) void loadPage(true);
+    }, 0);
+    let restoredUris: string[] = [];
+    void loadPendingMoments(userId).then(items => {
+      if (generation !== generationRef.current) {
+        if (Platform.OS === 'web') items.forEach(item => item.localUri.startsWith('blob:') && URL.revokeObjectURL(item.localUri));
+        return;
+      }
+      restoredUris = items.map(item => item.localUri).filter(uri => uri.startsWith('blob:'));
+      setPending(items);
+      pendingRef.current = items;
+      items.filter(item => item.status !== 'uploading').forEach(item => void uploadPending(item));
+    }).catch(loadError => {
+      if (generation === generationRef.current) setError(`Could not restore queued uploads: ${err(loadError)}`);
+    });
+    return () => {
+      clearTimeout(timeout);
+      if (Platform.OS === 'web') restoredUris.forEach(uri => URL.revokeObjectURL(uri));
+    };
+  }, [loadPage, uploadPending, userId]);
+
+  const retryQueued = useCallback(() => {
+    pendingRef.current
+      .filter(item => item.status !== 'uploading')
+      .forEach(item => void uploadPending(item));
+  }, [uploadPending]);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') retryQueued();
+    });
+    if (Platform.OS === 'web' && typeof window !== 'undefined') window.addEventListener('online', retryQueued);
+    return () => {
+      subscription.remove();
+      if (Platform.OS === 'web' && typeof window !== 'undefined') window.removeEventListener('online', retryQueued);
+    };
+  }, [retryQueued]);
+
+  const gallery = useMemo(() => {
+    const byId = new Map(moments.map(moment => [moment.id, moment]));
+    for (const item of pending) {
+      // A verified upload can still be in the queue while its local image is being removed.
+      if (byId.has(item.id)) continue;
+      byId.set(item.id, {
+        id: item.id,
+        caption: item.caption,
+        capturedAt: item.capturedAt,
+        isFavorite: false,
+        fileSize: item.fileSize,
+        mimeType: item.mimeType,
+        localUri: item.localUri,
+        status: item.status,
+        progress: item.progress,
+        error: item.error,
+      });
+    }
+    return [...byId.values()].sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt));
+  }, [moments, pending]);
+
+  const visibleGallery = gallery;
+  const recentMoments = useMemo(
+    () => visibleGallery.filter(item => now - Date.parse(item.capturedAt) < 12 * 60 * 60 * 1000),
+    [now, visibleGallery],
+  );
+  const showingRecentStack = viewerScope === 'recent';
+  const viewerItems = showingRecentStack ? recentMoments : visibleGallery;
+  const viewerColor = showingRecentStack ? t.text : '#FFFFFF';
+  const stackSize = Math.min(windowWidth * 0.78, windowHeight * 0.66, 460);
+
+  const groupedRows = useMemo(() => {
+    const groups = new Map<string, GalleryMoment[]>();
+    visibleGallery.forEach(item => {
+      const key = localDateKey(item.capturedAt);
+      const entries = groups.get(key) ?? [];
+      entries.push(item);
+      groups.set(key, entries);
+    });
+    return [...groups.entries()].map(([key, items]) => ({
+      key,
+      label: dateLabel(items[0].capturedAt),
+      items,
+    }));
+  }, [visibleGallery]);
+
+  const currentPage = Math.max(0, Math.min(viewerIndex ?? 0, viewerItems.length - 1));
+  const viewerItem = viewerIndex === null ? null : viewerItems[currentPage];
+  useEffect(() => () => { pendingAdvanceFrom.current = null; }, [viewerItem?.id, viewerScope]);
+  const hasPendingUpload = viewerItem != null && viewerItem.status !== 'uploaded';
+
+  const savePhotoImmediately = useCallback(async (uri: string, width: number, height: number, fromCamera: boolean) => {
+    if (!userId) throw new Error('Sign in to save a moment.');
+    let compressedUri = '';
+    let queuedItem: PendingMoment | null = null;
+    try {
+      const compressed = await compressImage(uri, width, height);
+      compressedUri = compressed.uri;
+      if (compressed.fileSize > MAX_STORED_BYTES) {
+        throw new Error('The compressed photo exceeds the 2 MB upload limit.');
+      }
+
+      const id = createUuid();
+      const persistent = await persistMomentImage(userId, id, compressed.uri);
+      const newItem: PendingMoment = {
+        id,
+        storageRef: persistent.storageRef,
+        localUri: persistent.localUri,
+        caption: '',
+        mimeType: 'image/jpeg',
+        fileSize: persistent.fileSize,
+        capturedAt: new Date().toISOString(),
+        fromCamera,
+        status: 'queued',
+        progress: 0,
+      };
+      queuedItem = newItem;
+      await storePendingMoment(userId, newItem);
+      setPending(current => {
+        const next = [newItem, ...current];
+        pendingRef.current = next;
+        return next;
+      });
+    } catch (saveError) {
+      const cleanupErrors: string[] = [];
+      if (queuedItem) {
+        try {
+          await removePendingMoment(userId, queuedItem);
+        } catch (cleanupError) {
+          cleanupErrors.push(err(cleanupError));
+        }
+      }
+      if (compressedUri) {
+        try {
+          await discardComposerImage(compressedUri);
+        } catch (cleanupError) {
+          cleanupErrors.push(err(cleanupError));
+        }
+      }
+      throw new Error(`Could not save this moment: ${err(saveError)}${cleanupErrors.length ? `. Cleanup failed: ${cleanupErrors.join('; ')}` : ''}`);
+    }
+
+    if (compressedUri) {
+      try {
+        await discardComposerImage(compressedUri);
+      } catch (cleanupError) {
+        setError(`Moment saved, but its temporary image could not be removed: ${err(cleanupError)}`);
+      }
+    }
+    if (queuedItem) void uploadPending(queuedItem);
+  }, [uploadPending, userId]);
+
+  const choosePhoto = useCallback(async () => {
+    setCapturing(true);
+    setError('');
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({mediaTypes: ['images'], quality: 1, allowsEditing: false});
+      const asset = result.canceled ? null : result.assets?.[0];
+      if (!asset) return;
+      await savePhotoImmediately(asset.uri, asset.width, asset.height, false);
+    } catch (photoError) {
+      setError(err(photoError));
+    } finally {
+      setCapturing(false);
+    }
+  }, [savePhotoImmediately]);
+
+  const openCamera = useCallback(async () => {
+    if (cameraVisible) return;
+    setError('');
+    setCameraError('');
+    setCameraReady(false);
+    setCameraVisible(true);
+    setViewerIndex(null);
+    try {
+      const permission = cameraPermission?.granted ? cameraPermission : await requestCameraPermission();
+      if (!permission.granted) {
+        setCameraError('Allow camera access in device settings, or choose a photo from your gallery.');
+      }
+    } catch (permissionError) {
+      setCameraError(err(permissionError));
+    }
+  }, [cameraPermission, cameraVisible, requestCameraPermission]);
+
+  useEffect(() => {
+    if (!cameraVisible || !cameraPermission?.granted || cameraReady || cameraError) return;
+    const timer = setTimeout(() => {
+      const lens = cameraFacing === 'front' ? 'Front' : 'Rear';
+      setCameraError(`${lens} camera did not start. Try switching cameras or reopening the camera.`);
+    }, 10_000);
+    return () => clearTimeout(timer);
+  }, [cameraVisible, cameraPermission?.granted, cameraFacing, cameraReady, cameraError]);
+
+  const takeCameraPhoto = async () => {
+    if (!cameraRef.current || !canTakePhoto) return;
+    setTakingPhoto(true);
+    setCapturing(true);
+    setError('');
+    let capturedUri = '';
+    try {
+      const photo = await cameraRef.current.takePictureAsync({quality: 1});
+      if (!photo?.uri) throw new Error('The camera did not return a photo.');
+      capturedUri = photo.uri;
+      setCameraVisible(false);
+      setCameraReady(false);
+      await savePhotoImmediately(photo.uri, photo.width, photo.height, true);
+    } catch (photoError) {
+      setError(err(photoError));
+    } finally {
+      if (capturedUri && Platform.OS !== 'web') {
+        try {
+          await discardComposerImage(capturedUri);
+        } catch (cleanupError) {
+          setError(`Photo captured, but its temporary file could not be removed: ${err(cleanupError)}`);
+        }
+      }
+      setTakingPhoto(false);
+      setCapturing(false);
+    }
+  };
+
+  const chooseFromCamera = () => {
+    setCameraVisible(false);
+    setCameraReady(false);
+    setTimeout(() => void choosePhoto(), 300);
+  };
+
+  const refreshViewUrl = useCallback(async (item: GalleryMoment) => {
+    if (!item.objectKey || urlRefreshLocksRef.current.has(item.id)) return;
+    urlRefreshLocksRef.current.add(item.id);
+    try {
+      const result = await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {objectKeys: [item.objectKey]});
+      const viewUrl = result.urls[item.objectKey]?.url;
+      if (!viewUrl) throw new Error('The server did not return a view URL.');
+      setMoments(current => current.map(moment => moment.id === item.id ? {...moment, viewUrl} : moment));
+    } catch (refreshError) {
+      setError(`Could not refresh the photo link: ${err(refreshError)}`);
+    } finally {
+      urlRefreshLocksRef.current.delete(item.id);
+    }
+  }, []);
+
+  const removeMoment = async () => {
+    if (!userId || !deleteTarget || busyAction) return;
+    const target = deleteTarget;
+    setBusyAction(target.id);
+    try {
+      if (target.status === 'uploaded') {
+        await momentsApi('/api/moments/delete', {momentId: target.id}, 'DELETE');
+        offsetRef.current = Math.max(0, offsetRef.current - 1);
+        setMoments(current => current.filter(moment => moment.id !== target.id));
+      } else {
+        const queueItem = pending.find(item => item.id === target.id);
+        if (queueItem) await removePendingMoment(userId, queueItem);
+        setPending(current => {
+          const next = current.filter(item => item.id !== target.id);
+          pendingRef.current = next;
+          return next;
+        });
+      }
+      setDeleteTarget(null);
+      setViewerIndex(null);
+    } catch (deleteError) {
+      setError(`Could not delete moment: ${err(deleteError)}`);
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const advanceGalleryPhoto = (index: number) => {
+    const next = index + 1;
+    if (next === viewerItems.length && hasMore) {
+      pendingAdvanceFrom.current = viewerItems[index].id;
+      void loadPage();
+      return;
+    }
+    pendingAdvanceFrom.current = null;
+    viewerListRef.current?.scrollToOffset({offset: next * windowWidth, animated: true});
+  };
+
+  const onViewerScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    const {contentOffset, layoutMeasurement} = event.nativeEvent;
+    if (viewerIndex === null || !viewerItems.length || layoutMeasurement.width <= 0) return;
+    const width = layoutMeasurement.width;
+    if (!hasMore && contentOffset.x >= viewerItems.length * width - 1) {
+      void openCamera();
+      return;
+    }
+    const page = Math.max(0, Math.min(Math.round(contentOffset.x / width), viewerItems.length - 1));
+    if (page !== viewerIndex) setViewerIndex(current => current === null ? null : page);
+  };
+
+  const GalleryTile = React.memo(function GalleryTile({item, visibleGallery, tileSize, t, userId, setViewerIndex, refreshViewUrl}: {
+    item: GalleryMoment;
+    visibleGallery: GalleryMoment[];
+    tileSize: number;
+    t: any;
+    userId: string | undefined;
+    setViewerIndex: (index: number) => void;
+    refreshViewUrl: (item: GalleryMoment) => void;
+  }) {
+    const uri = item.localUri || item.viewUrl || '';
+    return (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`Moment from ${dateLabel(item.capturedAt)} at ${timeLabel(item.capturedAt)}`}
+        onPress={() => {
+          setViewerScope('all');
+          setViewerIndex(visibleGallery.findIndex(moment => moment.id === item.id));
+        }}
+        style={[styles.tile, {width: tileSize, height: tileSize, backgroundColor: t.soft}]}
+      >
+        {uri ? (
+          <ExpoImage
+            source={{uri, cacheKey: `moment-${userId}-${item.id}`}}
+            style={StyleSheet.absoluteFill}
+            contentFit="cover"
+            cachePolicy="disk"
+            recyclingKey={`${userId}-${item.id}`}
+            priority="low"
+            onError={() => {
+              if (item.status === 'uploaded') void refreshViewUrl(item);
+            }}
+          />
+        ) : (
+          <View style={styles.tilePlaceholder}>
+            <Ionicons name="image-outline" size={25} color={t.muted} />
+          </View>
+        )}
+        {item.status === 'uploading' ? (
+          <View style={styles.uploadOverlay}>
+            <ActivityIndicator color="#FFFFFF" />
+            <Text style={styles.uploadOverlayText}>{item.progress ?? 0}%</Text>
+          </View>
+        ) : item.status === 'failed' ? (
+          <View style={styles.failedOverlay}><Ionicons name="alert-circle" size={23} color="#FFFFFF" /></View>
+        ) : null}
+      </Pressable>
+    );
+  });
+
+  const renderRow = ({item}: {item: GalleryRow}) => (
+    <View style={styles.dateGroup}>
+      <Text style={[styles.dateHeading, {color: t.text}]}>{item.label}</Text>
+      <View style={styles.tileRow}>{item.items.map(moment => (
+        <View key={moment.id}><GalleryTile
+          item={moment}
+          visibleGallery={visibleGallery}
+          tileSize={tileSize}
+          t={t}
+          userId={userId}
+          setViewerIndex={setViewerIndex}
+          refreshViewUrl={refreshViewUrl}
+        /></View>
+      ))}</View>
+    </View>
+  );
+
+  if (!userId) return null;
+
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="View recent moments"
+        onPress={() => {
+          setViewerScope('recent');
+          setViewerIndex(0);
+        }}
+        style={styles.peekWrap}
+      >
+        <MomentStack front={recentMoments[0]} back={recentMoments[1]} userId={userId}
+          capturing={capturing} refreshViewUrl={refreshViewUrl} />
+      </Pressable>
+
+      <Modal visible={galleryVisible} animationType="slide" onRequestClose={onCloseGallery}>
+        <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[styles.galleryModal, {backgroundColor: screenBg === 'transparent' ? t.bg : screenBg}]}>
+          <View style={styles.galleryPage}>
+            <View style={styles.actionsRow}>
+              <Pressable accessibilityLabel="Close moments gallery" onPress={onCloseGallery} hitSlop={10} style={styles.closeGalleryBtn}>
+                <Ionicons name="close" size={24} color={t.text} />
+              </Pressable>
+              <View style={{flex: 1}}>
+                <Text style={[styles.subheading, {color: t.text}]}>My Moments</Text>
+                <Text style={[styles.helperText, {color: t.muted}]}>Stored privately after 12 hours</Text>
+              </View>
+              <View style={styles.actionButtons}>
+                {pending.length > 0 ? (
+                  <Pressable onPress={retryQueued} style={styles.retryAll}>
+                    <Ionicons name="sync-outline" size={16} color={t.accent} />
+                    <Text style={{color: t.accent, fontWeight: '700'}}>Retry ({pending.length})</Text>
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Choose photo from gallery"
+                  disabled={capturing}
+                  onPress={() => void choosePhoto()}
+                  style={[styles.iconAction, {backgroundColor: t.card, borderColor: t.line}]}
+                >
+                  <Ionicons name="images-outline" size={20} color={t.accent} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open instant camera"
+                  disabled={capturing}
+                  onPress={() => {
+                    onCloseGallery();
+                    setTimeout(() => void openCamera(), 150);
+                  }}
+                  style={[styles.iconAction, {backgroundColor: t.accent, borderColor: t.accent}]}
+                >
+                  <Ionicons name="camera-outline" size={20} color={contrastOn(t.accent)} />
+                </Pressable>
+              </View>
+            </View>
+
+            {error ? (
+              <View style={[styles.errorBox, {backgroundColor: t.card, borderColor: t.line}]}>
+                <Text style={{color: t.bad, flex: 1}}>{error}</Text>
+                <Pressable onPress={() => {setError(''); void loadPage(true);}}>
+                  <Text style={{color: t.accent, fontWeight: '700'}}>Retry</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
+            {pending.some(item => item.status === 'failed') ? (
+              <View style={[styles.queueMessage, {backgroundColor: t.card, borderColor: t.line}]}>
+                <Ionicons name="cloud-offline-outline" size={18} color={t.accent} />
+                <Text style={[styles.queueMessageText, {color: t.muted}]}>Some uploads failed. Tap Retry to try again.</Text>
+              </View>
+            ) : null}
+
+            <FlatList
+              data={groupedRows}
+              keyExtractor={row => row.key}
+              renderItem={renderRow}
+              contentContainerStyle={[styles.listContent, {paddingBottom: 40}]}
+              onEndReached={() => {if (hasMore && !loadingRef.current) void loadPage();}}
+              onEndReachedThreshold={0.45}
+              refreshing={refreshing}
+              onRefresh={() => {
+                offsetRef.current = 0;
+                hasMoreRef.current = true;
+                setHasMore(true);
+                void loadPage(true);
+              }}
+              ListHeaderComponent={loading && moments.length === 0 && pending.length === 0
+                ? <ActivityIndicator color={t.accent} style={{marginTop: 32}} />
+                : undefined}
+              ListEmptyComponent={!loading ? hasMore ? (
+                <Pressable onPress={() => void loadPage()} style={[styles.emptyCard, {backgroundColor: t.card, borderColor: t.line}]}>
+                  <ActivityIndicator color={t.accent} />
+                  <Text style={[styles.helperText, {color: t.muted}]}>Load older moments</Text>
+                </Pressable>
+              ) : (
+                <View style={[styles.emptyCard, {backgroundColor: t.card, borderColor: t.line}]}>
+                  <Ionicons name="images-outline" size={34} color={t.accent} />
+                  <Text style={[styles.emptyTitle, {color: t.text}]}>No moments saved yet</Text>
+                  <Text style={[styles.helperText, {color: t.muted, textAlign: 'center'}]}>
+                    Open the photo stack on Notes and tap the camera to capture an instant photo.
+                  </Text>
+                </View>
+              ) : undefined}
+              ListFooterComponent={loading && moments.length > 0 ? <ActivityIndicator color={t.accent} style={{padding: 16}} /> : undefined}
+            />
+          </View>
+        </SafeAreaView>
+      </Modal>
+
+      <Modal visible={cameraVisible || viewerIndex !== null} animationType="fade" onRequestClose={() => {
+        setCameraVisible(false);
+        setCameraReady(false);
+        setViewerIndex(null);
+      }}>
+        {cameraVisible ? (
+          <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={styles.cameraScreen}>
+            <View style={styles.cameraTopBar}>
+              <Pressable
+                accessibilityLabel="Close camera"
+                onPress={() => {
+                  setCameraVisible(false);
+                  setCameraReady(false);
+                }}
+                hitSlop={12}
+              >
+                <Ionicons name="close" size={25} color="#FFFFFF" />
+              </Pressable>
+              <Text style={styles.cameraTitle}>New Instant</Text>
+              <Pressable accessibilityLabel="Choose a photo from gallery" onPress={chooseFromCamera} hitSlop={10}>
+                <Ionicons name="images-outline" size={23} color="#FFFFFF" />
+              </Pressable>
+            </View>
+
+            <View style={styles.cameraStage}>
+              <View style={[styles.cameraPreviewFrame, {width: cameraPreviewSize, height: cameraPreviewSize}]}>
+                {cameraPermission?.granted && <CameraView
+                  ref={cameraRef}
+                  style={StyleSheet.absoluteFill}
+                  active={cameraVisible}
+                  facing={cameraFacing}
+                  flash="off"
+                  animateShutter={false}
+                  mirror={cameraFacing === 'front'}
+                  onCameraReady={() => {
+                    setCameraReady(true);
+                    setCameraError('');
+                  }}
+                  onMountError={event => {
+                    setCameraError(event.message || 'Could not start this camera. Try switching cameras.');
+                  }}
+                />}
+                {!cameraReady && !cameraError ? (
+                  <View style={styles.cameraLoading}>
+                    <ActivityIndicator color="#FFFFFF" />
+                  </View>
+                ) : null}
+                {cameraError ? (
+                  <View style={styles.cameraErrorOverlay}>
+                    <Ionicons name="camera-outline" size={30} color="#FFFFFF" />
+                    <Text style={styles.cameraErrorText}>Camera preview is unavailable</Text>
+                    <Text style={styles.cameraErrorDetail}>{cameraError}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </View>
+
+            <View style={styles.cameraControls}>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Take photo"
+                disabled={!canTakePhoto}
+                onPress={() => void takeCameraPhoto()}
+                style={[styles.shutterOuter, !canTakePhoto && {opacity: 0.55}]}
+              >
+                <View style={styles.shutterMiddle}>
+                  {takingPhoto ? <ActivityIndicator color="#FFFFFF" /> : <View style={styles.shutterInner} />}
+                </View>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Switch camera"
+                disabled={!cameraPermission?.granted || capturing || (!cameraReady && !cameraError)}
+                onPress={() => {
+                  // Android reports readiness for each lens. iOS can keep the same running session.
+                  if (Platform.OS === 'android') setCameraReady(false);
+                  setCameraError('');
+                  setCameraFacing(current => current === 'back' ? 'front' : 'back');
+                }}
+                style={styles.cameraSideControl}
+              >
+                <Ionicons name="camera-reverse-outline" size={22} color="#FFFFFF" />
+              </Pressable>
+            </View>
+          </SafeAreaView>
+        ) : (
+          <SafeAreaView edges={showingRecentStack ? ['top', 'bottom'] : []}
+            style={[styles.viewerScreen, showingRecentStack && {backgroundColor: t.bg}]}>
+            <View style={styles.viewerContent}>
+              {showingRecentStack ? viewerIndex !== null && (
+                <MomentDeck key={recentMoments.map(item => item.id).join('-')} items={recentMoments}
+                  index={currentPage} size={stackSize} userId={userId} refreshViewUrl={refreshViewUrl}
+                  onSelect={index => {
+                    if (recentMoments.length && index === recentMoments.length) void openCamera();
+                    else setViewerIndex(current => current === null ? null : index);
+                  }} />
+              ) : <FlatList
+                ref={viewerListRef}
+                data={viewerItems}
+                horizontal
+                pagingEnabled
+                initialScrollIndex={viewerItems.length ? currentPage : undefined}
+                getItemLayout={(_, index) => ({length: windowWidth, offset: windowWidth * index, index})}
+                keyExtractor={item => item.id}
+                onScroll={onViewerScroll}
+                onScrollBeginDrag={() => { pendingAdvanceFrom.current = null; }}
+                onContentSizeChange={() => {
+                  if (viewerItem && pendingAdvanceFrom.current === viewerItem.id && (currentPage + 1 < viewerItems.length || !hasMore)) {
+                    advanceGalleryPhoto(currentPage);
+                  }
+                }}
+                scrollEventThrottle={16}
+                onEndReached={() => { if (viewerIndex !== null && hasMore) void loadPage(); }}
+                onEndReachedThreshold={1}
+                ListFooterComponent={viewerItems.length > 0 && !hasMore ? (
+                  <Pressable accessibilityRole="button" accessibilityLabel="Open camera" onPress={() => void openCamera()}
+                    style={{width: windowWidth, flex: 1, alignItems: 'center', justifyContent: 'center'}}>
+                    <Ionicons name="camera-outline" size={36} color={viewerColor} />
+                  </Pressable>
+                ) : undefined}
+                showsHorizontalScrollIndicator={false}
+                renderItem={({item, index}) => (
+                  <Pressable accessibilityRole="button"
+                    accessibilityLabel={index + 1 === viewerItems.length && !hasMore ? 'Open camera' : 'Next photo'}
+                    onPress={() => advanceGalleryPhoto(index)}
+                    style={{width: windowWidth, flex: 1, justifyContent: 'center', alignItems: 'center'}}>
+                    {item.localUri || item.viewUrl ? (
+                        <View style={[styles.viewerPhotoFrame, {width: viewerPhotoWidth, height: viewerPhotoHeight}]}>
+                          <ExpoImage
+                            source={{uri: item.localUri || item.viewUrl, cacheKey: `moment-${userId}-${item.id}`}}
+                            style={styles.viewerPhoto}
+                            contentFit="contain"
+                            cachePolicy="disk"
+                            onError={() => {
+                              if (item.status === 'uploaded') void refreshViewUrl(item);
+                            }}
+                          />
+                        </View>
+                    ) : <ActivityIndicator color={t.accent} />}
+                  </Pressable>
+                )}
+              />}
+              <View style={[styles.viewerHeader, showingRecentStack && styles.stackToolbar]}>
+                <Pressable accessibilityLabel="Close photo viewer" onPress={() => setViewerIndex(null)} hitSlop={12}>
+                  <Ionicons name="close" size={27} color={viewerColor} />
+                </Pressable>
+                {!showingRecentStack && viewerItem ? (
+                  <Text style={styles.viewerDate}>
+                    {dateLabel(viewerItem.capturedAt)} · {timeLabel(viewerItem.capturedAt)}
+                  </Text>
+                ) : null}
+                {viewerItem ? (
+                  <Pressable accessibilityLabel="Delete moment" onPress={() => setDeleteTarget(viewerItem)} hitSlop={10}>
+                    <Ionicons name="trash-outline" size={24} color={viewerColor} />
+                  </Pressable>
+                ) : <View style={{width: 24}} />}
+              </View>
+              {showingRecentStack || hasPendingUpload ? (
+                <View style={[styles.viewerFooter, showingRecentStack && styles.stackToolbar]}>
+                  <View style={hasPendingUpload ? styles.pendingViewerActions : styles.viewerActions}>
+                    {hasPendingUpload ? (
+                      <Text style={[styles.viewerStatus, {color: viewerColor}]}>
+                        {viewerItem.status === 'uploading' ? `Uploading ${viewerItem.progress ?? 0}%` : viewerItem.error || 'Waiting to upload'}
+                      </Text>
+                    ) : null}
+                    {viewerItem?.status === 'failed' ? (
+                      <Pressable onPress={() => {
+                        const item = pending.find(entry => entry.id === viewerItem.id);
+                        if (item) void uploadPending(item);
+                      }}><Text style={[styles.saveButtonText, {color: t.accent}]}>Retry</Text></Pressable>
+                    ) : null}
+                    {showingRecentStack ? (
+                      <Pressable
+                        accessibilityLabel="Take an instant photo"
+                        disabled={capturing}
+                        onPress={() => void openCamera()}
+                        hitSlop={10}
+                      >
+                        <Ionicons name="camera-outline" size={24} color={viewerColor} />
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          </SafeAreaView>
+        )}
+      </Modal>
+
+      <Modal visible={Boolean(deleteTarget)} transparent animationType="fade" onRequestClose={() => setDeleteTarget(null)}>
+        <View style={styles.dialogBackdrop}>
+          <View style={[styles.dialogCard, {backgroundColor: t.card, borderColor: t.line}]}>
+            <Text style={[styles.dialogTitle, {color: t.text}]}>Delete this moment?</Text>
+            <Text style={[styles.helperText, {color: t.muted}]}>This photo and its saved copy will be permanently deleted.</Text>
+            <View style={styles.dialogActions}>
+              <Pressable onPress={() => setDeleteTarget(null)}><Text style={{color: t.muted, fontWeight: '700'}}>Cancel</Text></Pressable>
+              <Pressable disabled={Boolean(busyAction)} onPress={() => void removeMoment()}>
+                {busyAction === deleteTarget?.id ? <ActivityIndicator color={t.bad} /> : <Text style={{color: t.bad, fontWeight: '700'}}>Delete</Text>}
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
+  );
+}
+
+const styles = StyleSheet.create({
+  peekWrap: {
+    position: 'absolute',
+    right: -18,
+    bottom: 132,
+    width: 86,
+    height: 92,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  peekCard: {
+    position: 'absolute',
+    width: 122,
+    height: 128,
+    borderRadius: 18,
+    borderWidth: 1.5,
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOpacity: 0.18,
+    shadowRadius: 8,
+    shadowOffset: {width: -2, height: 4},
+    elevation: 9,
+  },
+  peekBackCard: {
+    right: 12,
+    top: 4,
+    transform: [{rotate: '-16deg'}],
+  },
+  peekFrontCard: {
+    right: 0,
+    top: 8,
+    transform: [{rotate: '-4deg'}],
+  },
+  peekIconSlot: {
+    paddingTop: 12,
+    paddingLeft: 12,
+  },
+  galleryModal: {flex: 1},
+  galleryPage: {flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18},
+  closeGalleryBtn: {width: 36, height: 36, alignItems: 'center', justifyContent: 'center'},
+  actionsRow: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, paddingVertical: 6},
+  subheading: {fontSize: 17, fontWeight: '700', marginBottom: 3},
+  helperText: {fontSize: 12, lineHeight: 18},
+  actionButtons: {flexDirection: 'row', gap: 8},
+  iconAction: {width: 43, height: 43, borderWidth: 1, borderRadius: 13, alignItems: 'center', justifyContent: 'center'},
+  addFab: {position: 'absolute', right: 18, bottom: 82, width: 62, height: 62, borderRadius: 31, alignItems: 'center', justifyContent: 'center', shadowColor: '#000000', shadowOpacity: 0.35, shadowRadius: 12, shadowOffset: {width: 0, height: 5}, elevation: 8},
+  filterActions: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 47, gap: 8},
+  filterChip: {borderWidth: 1, borderRadius: 18, paddingHorizontal: 12, paddingVertical: 7, flexDirection: 'row', alignItems: 'center', gap: 6},
+  retryAll: {flexDirection: 'row', alignItems: 'center', gap: 5, paddingVertical: 8},
+  errorBox: {borderWidth: 1, borderRadius: 12, padding: 11, marginBottom: 8, flexDirection: 'row', alignItems: 'center', gap: 12},
+  queueMessage: {borderWidth: 1, borderRadius: 12, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6},
+  queueMessageText: {fontSize: 12, lineHeight: 17, flex: 1},
+  listContent: {gap: 16, flexGrow: 1},
+  dateGroup: {gap: 9},
+  dateHeading: {fontSize: 14, fontWeight: '700', marginTop: 8},
+  tileRow: {flexDirection: 'row', gap: 8},
+  tile: {borderRadius: 16, overflow: 'hidden'},
+  tilePlaceholder: {flex: 1, alignItems: 'center', justifyContent: 'center'},
+  favoriteBadge: {position: 'absolute', right: 7, top: 7, padding: 3, backgroundColor: '#00000066', borderRadius: 14},
+  uploadOverlay: {...StyleSheet.absoluteFill, backgroundColor: '#00000080', alignItems: 'center', justifyContent: 'center', gap: 4},
+  uploadOverlayText: {color: '#FFFFFF', fontSize: 11, fontWeight: '700'},
+  failedOverlay: {...StyleSheet.absoluteFill, backgroundColor: '#00000066', alignItems: 'center', justifyContent: 'center'},
+  emptyCard: {flex: 1, minHeight: 210, borderWidth: 1, borderRadius: 18, padding: 24, alignItems: 'center', justifyContent: 'center', gap: 10, marginTop: 18},
+  emptyTitle: {fontSize: 17, fontWeight: '700'},
+  cameraScreen: {flex: 1, backgroundColor: '#000000', paddingHorizontal: 18},
+  cameraTopBar: {height: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  cameraTitle: {color: '#FFFFFF', fontSize: 16, fontWeight: '700'},
+  cameraStage: {flex: 1, alignItems: 'center', justifyContent: 'center'},
+  cameraPreviewFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 68, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#17151B'},
+  cameraLoading: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: '#00000022'},
+  cameraErrorOverlay: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 9, padding: 24, backgroundColor: '#000000'},
+  cameraErrorText: {color: '#FFFFFF', fontWeight: '700', textAlign: 'center'},
+  cameraErrorDetail: {color: '#B9B3C4', fontSize: 12, textAlign: 'center'},
+  cameraControls: {width: 250, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 16, marginBottom: 22},
+  cameraSideControl: {position: 'absolute', right: 0, width: 48, height: 48, borderRadius: 24, backgroundColor: '#1A191E', alignItems: 'center', justifyContent: 'center'},
+  shutterOuter: {width: 92, height: 92, borderRadius: 46, borderWidth: 5, borderTopColor: '#D946EF', borderLeftColor: '#EC4899', borderRightColor: '#A855F7', borderBottomColor: '#F59E0B', alignItems: 'center', justifyContent: 'center'},
+  shutterMiddle: {width: 78, height: 78, borderRadius: 39, backgroundColor: '#54505C', alignItems: 'center', justifyContent: 'center'},
+  shutterInner: {width: 58, height: 58, borderRadius: 29, backgroundColor: '#FFFFFF'},
+  saveButtonText: {color: '#C084FC', fontWeight: '800', fontSize: 15},
+  viewerScreen: {flex: 1, backgroundColor: '#050407'},
+  viewerContent: {flex: 1},
+  deckStage: {flex: 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden'},
+  expandedCard: {...StyleSheet.absoluteFill, borderWidth: 2, overflow: 'hidden'},
+  stackToolbar: {backgroundColor: 'transparent'},
+  viewerHeader: {position: 'absolute', top: 0, left: 0, right: 0, minHeight: 72, paddingTop: 20, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#00000055'},
+  viewerDate: {color: '#FFFFFF', fontSize: 12, fontWeight: '600'},
+  viewerPhotoFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#111013'},
+  viewerPhoto: {width: '100%', height: '100%'},
+  viewerFooter: {position: 'absolute', bottom: 0, left: 0, right: 0, paddingHorizontal: 20, paddingTop: 26, paddingBottom: 26, backgroundColor: '#00000072', gap: 12},
+  viewerCaption: {color: '#FFFFFF', fontSize: 15, lineHeight: 21},
+  viewerActions: {flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', minHeight: 42},
+  pendingViewerActions: {flexDirection: 'row', alignItems: 'center', gap: 18},
+  viewerStatus: {color: '#FFFFFF', flex: 1, fontSize: 13},
+  dialogBackdrop: {flex: 1, padding: 22, justifyContent: 'center', alignItems: 'center', backgroundColor: '#00000099'},
+  dialogCard: {width: '100%', maxWidth: 440, borderWidth: 1, borderRadius: 18, padding: 18, gap: 15},
+  dialogTitle: {fontSize: 18, fontWeight: '800'},
+  editCaptionInput: {minHeight: 92, maxHeight: 180, borderWidth: 1, borderRadius: 12, padding: 12, textAlignVertical: 'top'},
+  dialogActions: {flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 24},
+});

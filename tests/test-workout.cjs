@@ -16,10 +16,12 @@ const catalog = context.exports;
 const categories = [...catalog.WORKOUT_CATEGORIES];
 const exerciseRows = [
   ['push-up', 'Chest'], ['incline-push-up', 'Chest'], ['close-grip-push-up', 'Arms'],
-  ['pike-push-up', 'Arms'], ['squat', 'Legs'], ['reverse-lunge', 'Legs'],
+  ['pike-push-up', 'Shoulders'], ['wall-push-up', 'Chest'], ['shadow-boxing', 'Shoulders'],
+  ['shoulder-tap', 'Shoulders'], ['bird-dog', 'Back'], ['superman-hold', 'Back'],
+  ['prone-y-raise', 'Back'], ['squat', 'Legs'], ['reverse-lunge', 'Legs'],
   ['glute-bridge', 'Legs'], ['wall-sit', 'Legs'], ['calf-raise', 'Legs'],
-  ['plank', 'Abs/Core'], ['dead-bug', 'Abs/Core'], ['sit-up', 'Abs/Core'],
-  ['bicycle-crunch', 'Abs/Core'], ['jumping-jack', 'Cardio'], ['high-knees', 'Cardio'],
+  ['plank', 'Abs'], ['dead-bug', 'Abs'], ['sit-up', 'Abs'],
+  ['bicycle-crunch', 'Abs'], ['cross-body-crunch', 'Abs'], ['jumping-jack', 'Cardio'], ['high-knees', 'Cardio'],
   ['mountain-climber', 'Cardio'], ['burpee', 'Full Body'], ['bear-crawl', 'Full Body'],
   ['inchworm', 'Full Body'], ['cat-cow', 'Stretching'], ['child-pose', 'Stretching'],
   ['hamstring-stretch', 'Stretching'], ['shoulder-stretch', 'Stretching'],
@@ -36,10 +38,17 @@ const exerciseRows = [
 }));
 
 const routines = catalog.createTemplateRoutines(exerciseRows);
-assert.equal(routines.length, 21);
+assert.equal(routines.length, 27);
 assert.deepEqual([...new Set(routines.map(item => item.difficulty))], ['Beginner', 'Intermediate', 'Advanced']);
 assert.deepEqual([...new Set(routines.map(item => item.category))].sort(), categories.slice().sort());
 assert.ok(routines.every(item => item.exercises.length > 0));
+assert.ok(catalog.createTemplateRoutines(catalog.BUNDLED_EXERCISES).every(item => item.exercises.length > 0));
+assert.deepEqual(catalog.filterExercises(exerciseRows, 'shoulders', 'All').map(item => item.slug), [
+  'pike-push-up', 'shadow-boxing', 'shoulder-tap',
+]);
+assert.equal(catalog.filterExercises(exerciseRows, 'push', 'Chest').length, 3);
+assert.equal(catalog.exerciseMotion('jumping-jack'), 'jump');
+assert.equal(catalog.exerciseMotion('bird-dog'), 'brace');
 
 const sample = routines.find(item => item.id === 'template:beginner:full-body');
 for (const minutes of [5, 10, 15, 20, 30]) {
@@ -56,4 +65,4 @@ const monday = new Date(2026, 0, 5, 17, 0);
 assert.equal(catalog.nextWorkoutReminder('daily', null, '18:00', monday).getTime(), new Date(2026, 0, 5, 18, 0).getTime());
 assert.equal(catalog.nextWorkoutReminder('weekly', 1, '16:00', monday).getTime(), new Date(2026, 0, 12, 16, 0).getTime());
 
-console.log('Workout templates, durations, streaks, and schedule calculations passed.');
+console.log('Workout catalog, filtering, templates, durations, streaks, and schedules passed.');

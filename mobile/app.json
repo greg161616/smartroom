@@ -7,6 +7,9 @@
     "icon": "./assets/smartroom/icon.png",
     "scheme": "mobile",
     "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "com.smartroom.iot"
+    },
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/smartroom/adaptive-foreground.png",
@@ -28,9 +31,25 @@
       [
         "expo-image-picker",
         {
-          "cameraPermission": false,
-          "microphonePermission": false,
-          "photosPermission": "Allow SmartRoom to use a selected photo as the app background."
+          "cameraPermission": "Allow SmartRoom to take photos for Instant Moments.",
+          "microphonePermission": "SmartRoom uses the microphone to record voice notes.",
+          "photosPermission": "Allow SmartRoom to select photos for Instant Moments or app backgrounds."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow SmartRoom to take photos for Instant Moments.",
+          "microphonePermission": "SmartRoom uses the microphone to record voice notes.",
+          "recordAudioAndroid": false
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "SmartRoom uses the microphone to record voice notes.",
+          "enableBackgroundRecording": true,
+          "recordAudioAndroid": true
         }
       ],
       "@react-native-community/datetimepicker",
@@ -48,6 +67,7 @@
         }
       ],
       "expo-image",
+      "expo-notifications",
       "expo-status-bar",
       "expo-sharing"
     ],

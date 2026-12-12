@@ -1,153 +1,230 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
-import {Platform, Pressable, Text, View} from 'react-native';
+import {AppState, Platform, Pressable, Text, View} from 'react-native';
+import {isRunningInExpoGo} from 'expo';
+import Constants from 'expo-constants';
+import {AndroidImportance} from 'expo-notifications';
 import {Ionicons} from '@expo/vector-icons';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
+import {useRouter} from 'expo-router';
+import * as Notifications from 'expo-notifications';
 import {useAuth} from '../contexts/AppContext';
 import {useTheme, err} from './ui';
 import {supabase} from '../lib/supabase';
-import {
-  dateKeyForInstant,
-  eventOccurrenceOnDate,
-  nextWorkoutOccurrence,
-  type CalendarEvent,
-  type WorkoutCalendarSchedule,
-} from '../lib/calendarModel';
+import {playNotificationSound} from '../lib/notificationSound';
 
-type EventReminder = {
-  id: string;
-  event_id: string;
-  offset_minutes: number;
-};
-
-function nextEventOccurrence(event: CalendarEvent, after: Date) {
-  const baseDate = dateKeyForInstant(event.start_at);
-  const startDate = event.recurrence === 'none'
-    ? baseDate
-    : dateKeyForInstant(after) < baseDate ? baseDate : dateKeyForInstant(after);
-  for (let offset = 0; offset <= 8; offset += 1) {
-    const occurrence = eventOccurrenceOnDate(
-      event,
-      new Date(Date.parse(`${startDate}T00:00:00Z`) + offset * 86400000).toISOString().slice(0, 10),
-    );
-    if (occurrence && Date.parse(occurrence.endAt) > after.getTime()) return occurrence;
-  }
-  return null;
+if (Platform.OS !== 'web') {
+  try {
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowAlert: true,
+        shouldPlaySound: true,
+        shouldSetBadge: true,
+        shouldShowBanner: true,
+        shouldShowList: true,
+      }),
+    });
+  } catch {}
 }
+
+type PendingNotification = {
+  id: string;
+  title: string;
+  body: string;
+  data: Record<string, unknown>;
+  delivery_revision: number;
+  updated_at: string;
+};
 
 export function ReminderService() {
   const {session} = useAuth();
   const t = useTheme();
   const insets = useSafeAreaInsets();
-  const [messages, setMessages] = useState<string[]>([]);
+  const router = useRouter();
+  const [message, setMessage] = useState<PendingNotification | null>(null);
   const [serviceError, setServiceError] = useState('');
-  const checkingRef = useRef(false);
+  const [pushError, setPushError] = useState<{userId: string; message: string} | null>(null);
   const userId = session?.user.id;
+  const checkingRef = useRef(false);
+  const cursorRef = useRef('');
+  const seenRef = useRef(new Set<string>());
+  const handledResponseRef = useRef('');
 
-  const displayReminder = useCallback((title: string, body: string, allowBrowserNotification = true) => {
-    setMessages(current => [...current.slice(-1), `${title}: ${body}`]);
-    if (allowBrowserNotification && Platform.OS === 'web' && typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-      try {
-        const notification = new Notification(title, {body});
-        notification.onclick = () => {
-          if (typeof window !== 'undefined') window.focus();
-          notification.close();
-        };
-      } catch (error) {
-        setServiceError(`Browser notification failed: ${err(error)}`);
-      }
+  const openNotification = useCallback((data: Record<string, unknown> | undefined) => {
+    if (data?.path === '/notes') {
+      router.push('/notes' as never);
+      return;
     }
-  }, []);
+    router.push({pathname: '/activity', params: {section: 'notifications'}} as never);
+  }, [router]);
 
-  const checkReminders = useCallback(async () => {
+  const handleNotificationResponse = useCallback((response: Notifications.NotificationResponse) => {
+    const responseKey = `${response.notification.request.identifier}:${response.actionIdentifier}`;
+    if (handledResponseRef.current === responseKey) return;
+    handledResponseRef.current = responseKey;
+    openNotification(response.notification.request.content.data);
+    void Notifications.clearLastNotificationResponseAsync().catch(error => {
+      setServiceError(`Notification response could not be cleared: ${err(error)}`);
+    });
+  }, [openNotification]);
+
+  const checkNotifications = useCallback(async () => {
     if (!userId || checkingRef.current) return;
     checkingRef.current = true;
-    const now = new Date();
+    const upperBound = new Date().toISOString();
     try {
-      const {data: reminderRows, error: reminderError} = await supabase.from('event_reminders')
-        .select('*').eq('owner_id', userId).eq('enabled', true);
-      if (reminderError) throw reminderError;
-      const reminders = (reminderRows ?? []) as EventReminder[];
-      if (reminders.length) {
-        const eventIds = [...new Set(reminders.map(reminder => reminder.event_id))];
-        const {data: eventRows, error: eventError} = await supabase.from('calendar_events')
-          .select('*').eq('owner_id', userId).in('id', eventIds);
-        if (eventError) throw eventError;
-        const events = new Map(((eventRows ?? []) as CalendarEvent[]).map(event => [event.id, event]));
-        for (const reminder of reminders) {
-          const event = events.get(reminder.event_id);
-          if (!event) continue;
-          const occurrence = nextEventOccurrence(event, now);
-          if (!occurrence) continue;
-          const startsAt = Date.parse(occurrence.startAt);
-          const notifyAt = startsAt - reminder.offset_minutes * 60000;
-          if (now.getTime() < notifyAt || now.getTime() >= startsAt) continue;
-          const {data: claimed, error} = await supabase.rpc('claim_calendar_reminder', {
-            p_reminder: reminder.id,
-            p_occurrence: occurrence.startAt,
-          });
-          if (error) throw error;
-          if (claimed) displayReminder(event.title, `Starts in ${reminder.offset_minutes} minutes.`);
-        }
-      }
+      let deliveryFailure = '';
+      const {data: preference, error: preferenceError} = await supabase.from('notification_preferences')
+        .select('browser_notifications,sound_enabled')
+        .eq('user_id', userId)
+        .maybeSingle();
+      if (preferenceError) throw preferenceError;
 
-      const {data: scheduleRows, error: scheduleError} = await supabase.from('workout_schedules')
-        .select('*').eq('owner_id', userId).eq('enabled', true).eq('reminder_enabled', true);
-      if (scheduleError) throw scheduleError;
-      for (const schedule of (scheduleRows ?? []) as WorkoutCalendarSchedule[]) {
-        const occurrence = new Date(schedule.next_reminder_at);
-        const occurrenceMs = occurrence.getTime();
-        if (!Number.isFinite(occurrenceMs)) continue;
-        const notifyAt = occurrenceMs - schedule.reminder_offset_minutes * 60000;
-        const dueBeforeStart = now.getTime() >= notifyAt && now.getTime() < occurrenceMs;
-        const dueAtStart = schedule.reminder_offset_minutes === 0
-          && now.getTime() >= occurrenceMs && now.getTime() < occurrenceMs + 60000;
-        if (dueBeforeStart || dueAtStart) {
-          const {data: claimed, error} = await supabase.rpc('claim_workout_schedule_reminder', {
-            p_schedule: schedule.id,
-            p_occurrence: occurrence.toISOString(),
-          });
-          if (error) throw error;
-          if (claimed) displayReminder(
-            schedule.routine_name,
-            schedule.reminder_offset_minutes
-              ? `Workout starts in ${schedule.reminder_offset_minutes} minutes.`
-              : 'Your scheduled workout starts now.',
-            schedule.browser_notifications,
-          );
+      const {data, error} = await supabase.from('notifications')
+        .select('id,title,body,data,delivery_revision,updated_at')
+        .eq('owner_id', userId)
+        .eq('status', 'active')
+        .gt('updated_at', cursorRef.current)
+        .lte('updated_at', upperBound)
+        .order('updated_at', {ascending: true})
+        .limit(100);
+      if (error) throw error;
+      cursorRef.current = upperBound;
+      const fresh = ((data ?? []) as PendingNotification[]).filter(item => {
+        const key = `${item.id}:${item.delivery_revision}`;
+        if (seenRef.current.has(key)) return false;
+        seenRef.current.add(key);
+        return true;
+      });
+      if (fresh.length) {
+        setMessage(fresh[fresh.length - 1]);
+        if (Platform.OS !== 'web' && isRunningInExpoGo()) {
+          try {
+            const perms = await Notifications.getPermissionsAsync();
+            if (perms.status === 'granted') {
+              for (const notification of fresh) {
+                if (notification.data.browser_notifications === false) continue;
+                await Notifications.scheduleNotificationAsync({
+                  content: {
+                    title: notification.title,
+                    body: notification.body,
+                    sound: true,
+                    data: {
+                      path: typeof notification.data.path === 'string'
+                        ? notification.data.path
+                        : '/activity?section=notifications',
+                    },
+                  },
+                  trigger: null,
+                });
+              }
+            }
+          } catch {}
         }
-        if (now.getTime() >= occurrenceMs + 60000) {
-          const next = nextWorkoutOccurrence(schedule, new Date(occurrenceMs + 1000));
-          const {error} = await supabase.from('workout_schedules').update({
-            next_reminder_at: next.toISOString(),
-          }).eq('id', schedule.id).eq('owner_id', userId).eq('next_reminder_at', schedule.next_reminder_at);
-          if (error) throw error;
+        if (preference?.sound_enabled && Platform.OS === 'web') {
+          try {
+            if (!playNotificationSound()) {
+              deliveryFailure = 'Notification sound is enabled but not activated. Re-enable it from Automation settings.';
+            }
+          } catch (soundError) {
+            deliveryFailure = `Notification sound failed: ${err(soundError)}`;
+          }
         }
       }
-      setServiceError('');
+      setServiceError(deliveryFailure);
     } catch (error) {
-      setServiceError(`Reminder check failed: ${err(error)}`);
+      setServiceError(`Notification check failed: ${err(error)}`);
     } finally {
       checkingRef.current = false;
     }
-  }, [displayReminder, userId]);
+  }, [userId]);
 
   useEffect(() => {
-    if (!userId) return;
-    const firstCheck = setTimeout(() => void checkReminders(), 0);
-    const interval = setInterval(() => void checkReminders(), 30000);
+    if (Platform.OS === 'web') return;
+    const subscription = Notifications.addNotificationResponseReceivedListener(handleNotificationResponse);
+    let active = true;
+    void Notifications.getLastNotificationResponseAsync().then(response => {
+      if (active && response) handleNotificationResponse(response);
+    }).catch(error => {
+      if (active) setServiceError(`Notification response could not be read: ${err(error)}`);
+    });
+    return () => {
+      active = false;
+      subscription.remove();
+    };
+  }, [handleNotificationResponse]);
+
+  useEffect(() => {
+    if (!userId || Platform.OS === 'web') return;
+    let active = true;
+    const supportsPush = !isRunningInExpoGo();
+    let retry: ReturnType<typeof setTimeout>;
+    let registrations = Promise.resolve();
+
+    const register = (askPermission = false, devicePushToken?: Notifications.DevicePushToken) => {
+      registrations = registrations.then(async () => {
+        if (!active || !supportsPush) return;
+        clearTimeout(retry);
+        if (Platform.OS === 'android') {
+          await Notifications.setNotificationChannelAsync('default', {
+            name: 'SmartRoom Reminders',
+            importance: AndroidImportance.HIGH,
+          });
+        }
+        let permission = await Notifications.getPermissionsAsync();
+        if (active && askPermission && !permission.granted && permission.canAskAgain) {
+          permission = await Notifications.requestPermissionsAsync();
+        }
+        if (!active || !supportsPush) return;
+        const projectId = Constants.easConfig?.projectId ?? Constants.expoConfig?.extra?.eas?.projectId;
+        const token = permission.granted
+          ? (await Notifications.getExpoPushTokenAsync({projectId, devicePushToken})).data
+          : null;
+        if (!active) return;
+        const {error} = await supabase.rpc('register_app_push_device', {p_token: token});
+        if (error) throw error;
+        setPushError(null);
+      }).catch(error => {
+        if (active) setPushError({userId, message: `Push registration failed: ${err(error)}`});
+        if (active && AppState.currentState === 'active') {
+          retry = setTimeout(() => register(), 60_000);
+        }
+      });
+    };
+    register(true);
+    const foreground = AppState.addEventListener('change', state => {
+      if (state === 'active') register();
+    });
+    const tokenChanges = supportsPush ? Notifications.addPushTokenListener(token => register(false, token)) : null;
+    return () => {
+      active = false;
+      clearTimeout(retry);
+      foreground.remove();
+      tokenChanges?.remove();
+    };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!userId) {
+      seenRef.current.clear();
+      return;
+    }
+    cursorRef.current = new Date(Date.now() - 10_000).toISOString();
+    const firstCheck = setTimeout(() => void checkNotifications(), 0);
+    const interval = setInterval(() => void checkNotifications(), 30_000);
     return () => {
       clearTimeout(firstCheck);
       clearInterval(interval);
     };
-  }, [checkReminders, userId]);
+  }, [checkNotifications, userId]);
 
   useEffect(() => {
-    if (!messages.length) return;
-    const timer = setTimeout(() => setMessages([]), 12000);
+    if (!message) return;
+    const timer = setTimeout(() => setMessage(null), 12_000);
     return () => clearTimeout(timer);
-  }, [messages]);
+  }, [message]);
 
-  if (!messages.length && !serviceError) return null;
+  const pushErrorMessage = pushError && pushError.userId === userId ? pushError.message : '';
+  if ((!message || !userId) && !serviceError && !pushErrorMessage) return null;
   return (
     <View pointerEvents="box-none" style={{
       position: 'absolute',
@@ -156,32 +233,41 @@ export function ReminderService() {
       bottom: Math.max(insets.bottom, 14) + 72,
       alignItems: 'center',
     }}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Dismiss reminders"
-        onPress={() => {
-          setMessages([]);
-          setServiceError('');
-        }}
-        style={{
-          width: '100%',
-          maxWidth: 560,
-          padding: 13,
-          borderWidth: 1,
-          borderColor: serviceError ? t.bad : `${t.accent}66`,
-          borderRadius: 16,
-          backgroundColor: t.card,
-          gap: 7,
-        }}
-      >
-        {messages.map((message, index) => (
-          <View key={`${message}-${index}`} style={{flexDirection: 'row', alignItems: 'center', gap: 9}}>
-            <Ionicons name="notifications" color={t.accent} size={18} />
-            <Text style={{color: t.text, flex: 1, fontSize: 13}}>{message}</Text>
-          </View>
-        ))}
+      <View style={{
+        width: '100%',
+        maxWidth: 560,
+        padding: 13,
+        borderWidth: 1,
+        borderColor: serviceError || pushErrorMessage ? t.bad : t.line,
+        borderRadius: 16,
+        backgroundColor: t.soft,
+        shadowColor: '#000000',
+        shadowOpacity: 0.22,
+        shadowRadius: 12,
+        shadowOffset: {width: 0, height: 6},
+        elevation: 6,
+        gap: 8,
+      }}>
+        {message && userId ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Open notification center"
+            onPress={() => openNotification(message.data)}
+            style={{flexDirection: 'row', alignItems: 'center', gap: 9}}
+          >
+            <Ionicons name="notifications" color={t.accent} size={19} />
+            <View style={{flex: 1, gap: 2}}>
+              <Text style={{color: t.text, fontWeight: '700'}}>{message.title}</Text>
+              <Text style={{color: t.muted, fontSize: 13}} numberOfLines={2}>{message.body}</Text>
+            </View>
+            <Pressable accessibilityRole="button" accessibilityLabel="Dismiss toast" onPress={() => setMessage(null)}>
+              <Ionicons name="close" color={t.muted} size={20} />
+            </Pressable>
+          </Pressable>
+        ) : null}
         {serviceError ? <Text style={{color: t.bad, fontSize: 12}}>{serviceError}</Text> : null}
-      </Pressable>
+        {pushErrorMessage ? <Text style={{color: t.bad, fontSize: 12}}>{pushErrorMessage}</Text> : null}
+      </View>
     </View>
   );
 }

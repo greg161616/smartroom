@@ -1,3 +1,12 @@
 project_id = "smartroom-iot"
 [functions.device-sync]
 verify_jwt = false
+
+[functions.automation-processor]
+verify_jwt = true
+
+[functions.moments-api]
+verify_jwt = true
+
+[functions.voice-notes-process]
+verify_jwt = true
