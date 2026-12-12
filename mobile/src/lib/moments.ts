@@ -7,6 +7,7 @@ import {supabase} from './supabase';
 export type Moment = {
   id: string;
   user_id: string;
+  posted_by: string | null;
   object_key: string;
   caption: string;
   file_size: number;

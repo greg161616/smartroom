@@ -750,7 +750,6 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
       <View style={styles.panelHeader}>
         <View style={{flex: 1, gap: 3}}>
           <Text style={[styles.panelTitle, {color: t.text}]}>AI Voice Notes</Text>
-          <Text style={{color: t.muted, fontSize: 12}}>Record, transcribe and summarize English, Tagalog or Taglish.</Text>
         </View>
         <Pressable
           accessibilityRole="button"
@@ -763,9 +762,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
           <Text style={{color: t.bg, fontWeight: '700'}}>Record</Text>
         </Pressable>
       </View>
-      <Text style={{color: t.muted, fontSize: 11, lineHeight: 16}}>
-        Audio is sent to Groq for transcription and the transcript to Google Gemini for summarization. Avoid recording highly sensitive information.
-      </Text>
+
       {screenError ? (
         <View style={[styles.errorBox, {backgroundColor: t.soft, borderColor: t.line}]}>
           <Text style={{color: t.bad, flex: 1, fontSize: 12}}>{screenError}</Text>
@@ -775,7 +772,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
       {!online && pending.length > 0 ? <Text style={{color: t.warn, fontSize: 12}}>Offline recordings are saved on this device and will retry when internet returns.</Text> : null}
       {loading ? <ActivityIndicator color={t.accent} /> : null}
       {!loading && combinedRecords.length === 0 ? (
-        <Text style={{color: t.muted, fontSize: 13}}>Your recorded notes will appear here.</Text>
+        <Text style={{color: t.muted, fontSize: 12}}>No voice notes recorded yet.</Text>
       ) : null}
       {combinedRecords.map(({record, local}) => {
         const id = record?.id ?? local?.id;

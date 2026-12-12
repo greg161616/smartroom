@@ -15,6 +15,7 @@ import {
 import {Ionicons} from '@expo/vector-icons';
 import Animated, {FadeInDown, FadeOutDown, useAnimatedStyle, useDerivedValue, withSpring} from 'react-native-reanimated';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import {useLocalSearchParams, useRouter} from 'expo-router';
 import {Image as ExpoImage} from 'expo-image';
 import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
@@ -36,7 +37,8 @@ type Note = {
   updated_at: string;
 };
 type Draft = Pick<Note, 'title' | 'content' | 'pinned' | 'checklist'>;
-type MomentPreview = {id: string; url: string};
+type MomentPreview = {id: string; objectKey: string; url: string; expiresAt: number};
+type MomentPreviewUrls = {urls: Record<string, {url: string; expiresAt: number}>};
 
 const emptyDraft: Draft = {
   title: '',
@@ -44,6 +46,7 @@ const emptyDraft: Draft = {
   pinned: false,
   checklist: [],
 };
+const NOTES_ADD_FAB_BOTTOM = 400;
 
 function draftFromNote(note: Note): Draft {
   return {
@@ -54,13 +57,17 @@ function draftFromNote(note: Note): Draft {
   };
 }
 
-function MomentPeekButton({previews, onPress}: {previews: MomentPreview[]; onPress: () => void}) {
+function MomentPeekButton({previews, onPress, onImageError}: {
+  previews: MomentPreview[];
+  onPress: () => void;
+  onImageError: (preview: MomentPreview) => void;
+}) {
   const t = useTheme();
   const cards = previews.slice(0, 2);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="View all moments"
+      accessibilityLabel={previews.length ? 'View all moments' : 'Open camera to create a moment'}
       onPress={onPress}
       style={styles.peekButton}
     >
@@ -109,7 +116,13 @@ function MomentPeekButton({previews, onPress}: {previews: MomentPreview[]; onPre
                   },
                 ]}
               >
-                <ExpoImage source={{uri: item.url, cacheKey: `peek-${item.id}`}} style={StyleSheet.absoluteFill} contentFit="cover" cachePolicy="disk" />
+                <ExpoImage
+                  source={{uri: item.url, cacheKey: `peek-${item.id}-${item.expiresAt}`}}
+                  style={StyleSheet.absoluteFill}
+                  contentFit="cover"
+                  cachePolicy="disk"
+                  onError={() => onImageError(item)}
+                />
                 {index === arr.length - 1 ? (
                   <View style={styles.peekOverlay}>
                     <Ionicons name="images" size={14} color="#FFFFFF" />
@@ -182,6 +195,8 @@ function NoteCard({
 
 export default function NotesPage() {
   const t = useTheme();
+  const router = useRouter();
+  const {showMoments} = useLocalSearchParams<{showMoments?: string}>();
   const {background} = useAuth();
   const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
@@ -190,7 +205,13 @@ export default function NotesPage() {
   const momentsAllowed = canAccess('moments');
   const [notes, setNotes] = useState<Note[]>([]);
   const [momentPreviews, setMomentPreviews] = useState<MomentPreview[]>([]);
+  const [momentPreviewError, setMomentPreviewError] = useState('');
   const [momentsOpen, setMomentsOpen] = useState(false);
+  const openMomentsGallery = useCallback(() => setMomentsOpen(true), []);
+  const closeMomentsGallery = useCallback(() => {
+    setMomentsOpen(false);
+    if (showMoments === '1') router.setParams({showMoments: undefined});
+  }, [router, showMoments]);
   const [fabOpen, setFabOpen] = useState(false);
   const [recordTrigger, setRecordTrigger] = useState(0);
   const [cameraTrigger, setCameraTrigger] = useState(0);
@@ -211,6 +232,7 @@ export default function NotesPage() {
   const activeNoteIdRef = useRef<string | null>(null);
   const draftRef = useRef<Draft>(emptyDraft);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const momentPreviewRefreshLocksRef = useRef(new Set<string>());
 
   useEffect(() => () => {
     activeNoteIdRef.current = null;
@@ -240,29 +262,58 @@ export default function NotesPage() {
     }
   }, [notesAllowed, userId]);
 
+  const refreshMomentPreviewUrl = useCallback(async (preview: MomentPreview) => {
+    if (!userId || momentPreviewRefreshLocksRef.current.has(preview.id)) return;
+    momentPreviewRefreshLocksRef.current.add(preview.id);
+    try {
+      const signed = await momentsApi<MomentPreviewUrls>('/api/moments/view-urls', {
+        ownerId: userId,
+        objectKeys: [preview.objectKey],
+      });
+      const refreshed = signed.urls[preview.objectKey];
+      if (!refreshed?.url) throw new Error('The server did not return a view URL.');
+      setMomentPreviews(current => current.map(item => item.id === preview.id
+        ? {...item, url: refreshed.url, expiresAt: refreshed.expiresAt}
+        : item));
+      setMomentPreviewError('');
+    } catch (refreshError) {
+      setMomentPreviewError(`Could not refresh a moment photo: ${err(refreshError)}`);
+    } finally {
+      momentPreviewRefreshLocksRef.current.delete(preview.id);
+    }
+  }, [userId]);
+
   useEffect(() => {
     if (!userId || !momentsAllowed || momentsOpen) return;
     let active = true;
     async function fetchPreviews(owner: string): Promise<MomentPreview[]> {
       const {data, error} = await supabase
         .from('moments')
-        .select('id,object_key,captured_at')
+        .select('id,object_key')
         .eq('user_id', owner)
         .order('captured_at', {ascending: false})
         .limit(2);
       if (error) throw error;
       const records = (data ?? []) as {id: string; object_key: string}[];
       if (!records.length || !active) return [];
-      const signed = await momentsApi<{urls: Record<string, {url: string}>}>('/api/moments/view-urls', {
+      const signed = await momentsApi<MomentPreviewUrls>('/api/moments/view-urls', {
         ownerId: owner,
         objectKeys: records.map(record => record.object_key),
       });
-      return records.map(record => ({id: record.id, url: signed.urls[record.object_key]?.url ?? ''})).filter(item => item.url);
+      return records.map(record => ({
+        id: record.id,
+        objectKey: record.object_key,
+        url: signed.urls[record.object_key]?.url ?? '',
+        expiresAt: signed.urls[record.object_key]?.expiresAt ?? 0,
+      })).filter(item => item.url);
     }
     void fetchPreviews(userId).then(previews => {
-      if (active) setMomentPreviews(previews);
-    }).catch(() => {
-      // Keep the last loaded previews when the gallery is offline.
+      if (active) {
+        setMomentPreviews(previews);
+        setMomentPreviewError('');
+      }
+    }).catch(previewError => {
+      if (active) setMomentPreviewError(`Could not load moment photos: ${err(previewError)}`);
     });
     return () => { active = false; };
   }, [momentsAllowed, userId, momentsOpen]);
@@ -425,9 +476,16 @@ export default function NotesPage() {
             <Text style={[styles.heading, {color: t.text}]}>Notes</Text>
           </View>
           <View style={styles.headerActions}>
-            {momentsAllowed ? <MomentPeekButton previews={visibleMomentPreviews} onPress={() => setMomentsOpen(true)} /> : null}
+            {momentsAllowed ? <MomentPeekButton previews={visibleMomentPreviews} onImageError={preview => void refreshMomentPreviewUrl(preview)} onPress={() => {
+              if (visibleMomentPreviews.length === 0) {
+                setCameraTrigger(value => value + 1);
+                return;
+              }
+              setMomentsOpen(true);
+            }} /> : null}
           </View>
         </View>
+        {momentPreviewError ? <Text style={{color: t.bad, fontSize: 12, marginBottom: 8}}>{momentPreviewError}</Text> : null}
 
         <View style={[styles.searchBox, {backgroundColor: t.soft, borderColor: t.line}]}>
           <Ionicons name="search" size={19} color={t.muted} />
@@ -475,8 +533,10 @@ export default function NotesPage() {
 
       <MomentsTab
         key={userId ?? 'signed-out'}
-        galleryVisible={momentsOpen && momentsAllowed}
-        onCloseGallery={() => setMomentsOpen(false)}
+        galleryVisible={(momentsOpen || showMoments === '1') && momentsAllowed}
+        onCloseGallery={closeMomentsGallery}
+        onOpenGallery={openMomentsGallery}
+        onMomentPosted={openMomentsGallery}
         cameraTrigger={cameraTrigger}
       />
 
@@ -685,7 +745,7 @@ const styles = StyleSheet.create({
   editorFooter: {borderTopWidth: StyleSheet.hairlineWidth, padding: 16, paddingHorizontal: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10},
   footerText: {fontSize: 11, flex: 1},
   fabBackdrop: {...StyleSheet.absoluteFill, backgroundColor: '#00000048'},
-  fabContainer: {position: 'absolute', right: 18, bottom: 196, alignItems: 'flex-end', gap: 10, zIndex: 15},
+  fabContainer: {position: 'absolute', right: 18, bottom: NOTES_ADD_FAB_BOTTOM, alignItems: 'flex-end', gap: 10, zIndex: 15},
   fabMenu: {alignItems: 'flex-end', gap: 9},
   fabChoice: {
     flexDirection: 'row',

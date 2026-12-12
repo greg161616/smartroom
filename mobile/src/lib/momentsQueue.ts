@@ -6,13 +6,13 @@ export type PendingMomentStatus = 'queued' | 'uploading' | 'failed';
 
 export type PendingMoment = {
   id: string;
+  createdBy?: string;
   storageRef: string;
   localUri: string;
   caption: string;
   mimeType: 'image/jpeg';
   fileSize: number;
   capturedAt: string;
-  fromCamera?: boolean;
   status: PendingMomentStatus;
   progress: number;
   error?: string;
@@ -118,12 +118,12 @@ export async function storePendingMoment(userId: string, item: PendingMoment) {
     ...stored.filter(existing => existing.id !== item.id),
     {
       id: item.id,
+      createdBy: item.createdBy,
       storageRef: item.storageRef,
       caption: item.caption,
       mimeType: item.mimeType,
       fileSize: item.fileSize,
       capturedAt: item.capturedAt,
-      fromCamera: item.fromCamera,
       status: item.status === 'failed' ? 'failed' : 'queued',
       ...(item.error ? {error: item.error} : {}),
     },

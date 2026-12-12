@@ -5,6 +5,10 @@ const path = require('node:path');
 const read = relativePath => fs.readFileSync(path.join(__dirname, relativePath), 'utf8');
 const migration = read('../supabase/024.sql');
 const activityMigration = read('../supabase/025.sql');
+const accessMigration = read('../supabase/027.sql');
+const permissionDefaultsMigration = read('../supabase/031.sql');
+const momentMigration = read('../supabase/029.sql');
+const notificationDeleteMigration = read('../supabase/033.sql');
 const reminderService = read('../mobile/src/components/ReminderService.tsx');
 const sharingPanel = read('../mobile/src/components/NotificationSharing.tsx');
 const settings = read('../mobile/src/app/(tabs)/settings.tsx');
@@ -36,20 +40,42 @@ assert.match(activityMigration, /after insert on public\.workout_schedules/i);
 assert.match(activityMigration, /after update of status on public\.workout_sessions/i);
 assert.match(activityMigration, /after update of status on public\.voice_notes/i);
 assert.doesNotMatch(activityMigration, /after update on public\.notes/i, 'note edits and autosaves do not generate notification spam');
-assert.doesNotMatch(activityMigration, /create trigger .*moment/i, 'camera captures keep their existing verified upload notification path');
+assert.doesNotMatch(activityMigration, /create trigger .*moment/i, 'Moments notifications are installed by the Moments migration');
 
 assert.match(reminderService, /register_app_push_device/);
 assert.match(reminderService, /isRunningInExpoGo\(\)/);
-assert.ok(
-  reminderService.indexOf('if (!active || !supportsPush) return;')
-    < reminderService.indexOf('Notifications.setNotificationChannelAsync'),
-  'Expo Go skips unsupported push registration and Android channel setup',
-);
-assert.match(settings, /Platform\.OS === 'android' && !isRunningInExpoGo\(\)/);
-assert.match(automation, /Platform\.OS === 'android' && !isRunningInExpoGo\(\)/);
+assert.match(reminderService, /if \(!active \|\| !supportsPush\) return;/);
+assert.doesNotMatch(reminderService, /setNotificationChannelAsync/);
+assert.doesNotMatch(settings, /setNotificationChannelAsync/);
+assert.doesNotMatch(automation, /setNotificationChannelAsync/);
 assert.match(sharingPanel, /accept_notification_share_invite/);
 assert.match(sharingPanel, /p_receive_notifications: receiveWhenJoining/);
-assert.match(momentsApi, /body\.fromCamera === true/);
-assert.match(momentsApi, /queueMomentCapturePush\(userId, body\.momentId\)/);
+assert.match(momentMigration, /'moment_shared'/);
+assert.match(momentMigration, /recipient\.member_id is distinct from new\.posted_by/);
+assert.match(momentMigration, /recipient\.shared_notifications_enabled/);
+assert.match(momentMigration, /module_access\.module_key = 'moments'/);
+assert.match(momentMigration, /moment-shared:/);
+assert.match(reminderService, /data\?\.type === 'moment_shared'/);
+assert.match(automation, /notification\.data\.type === 'moment_shared'/);
+assert.match(notificationDeleteMigration, /grant delete on public\.notifications to authenticated/i);
+assert.match(notificationDeleteMigration, /for delete to authenticated\s+using \(owner_id = \(select auth\.uid\(\)\)\)/i);
+assert.match(automation, /onLongPress=\{\(\) => beginNotificationSelection\(notification\.id\)\}/);
+assert.match(automation, /See all notifications/);
+assert.doesNotMatch(automation, /Recent workouts/);
+assert.doesNotMatch(momentsApi, /queueMomentCapturePush/);
+assert.doesNotMatch(momentsApi, /body\.fromCamera/);
 
-console.log('Push delivery covers registered app sessions, opted-in household sharing, and camera captures.');
+assert.match(accessMigration, /when 'note_activity' then 'notes'/);
+assert.match(accessMigration, /when 'voice_note_activity' then 'notes'/);
+assert.match(accessMigration, /when 'workout_activity' then 'workouts'/);
+assert.match(accessMigration, /when p_dedupe_key like 'device-schedule-added:%' then 'iot'/);
+assert.match(accessMigration, /when p_dedupe_key like 'calendar-event-added:%' then 'calendar'/);
+assert.match(accessMigration, /when p_dedupe_key like 'workout-schedule-added:%' then 'workouts'/);
+assert.match(accessMigration, /and m\.shared_notifications_enabled/);
+assert.match(accessMigration, /has_household_notification_source_access/);
+assert.match(permissionDefaultsMigration, /p_module_key not in \('iot', 'salary', 'other'\)/);
+assert.match(permissionDefaultsMigration, /array\['activity', 'calendar', 'moments', 'notes', 'workouts'\]/);
+assert.match(permissionDefaultsMigration, /v_module_key not in \('iot', 'salary', 'other'\)/);
+assert.doesNotMatch(permissionDefaultsMigration, /join public\.household_module_access module_access[\s\S]*module_key = 'moments'/);
+
+console.log('Push delivery covers registered sessions, opted-in households, and authorized Moments recipients.');

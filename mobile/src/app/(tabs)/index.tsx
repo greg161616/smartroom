@@ -1,10 +1,11 @@
-import React from 'react';
+import React, {useEffect, useState} from 'react';
 import {StyleSheet, Text, View} from 'react-native';
 import Animated, {FadeIn, FadeInDown, ReduceMotion} from 'react-native-reanimated';
 import {router} from 'expo-router';
 import {Ionicons} from '@expo/vector-icons';
 import {useAuth} from '../../contexts/AppContext';
 import {useDevice} from '../../contexts/DeviceContext';
+import {supabase} from '../../lib/supabase';
 import {Card, MotionButton, Skeleton, cardShadowStyle, cardSurfaceStyle, useTheme} from '../../components/ui';
 import {Screen} from '../../components/Screen';
 import {Clock} from '../../components/Clock';
@@ -12,11 +13,6 @@ import {AllRelaysToggle, RelayCard} from '../../components/RelayCard';
 import {displayTime12, kindName, manilaDateTime} from '../../lib/automation';
 import {commandExpiryCutoff, getLightControls} from '../../lib/liveModel';
 
-const presets = [
-  {id: 'bedtime', title: 'Bedtime', detail: 'All lights off', icon: 'moon-outline'},
-  {id: 'morning', title: 'Morning', detail: 'Lights on', icon: 'sunny-outline'},
-  {id: 'countdown', title: 'Countdown', detail: 'Set timer', icon: 'timer-outline'},
-] as const;
 const modules = [
   {id: 'calendar', title: 'Calendar', detail: 'Events & attendance', icon: 'calendar-outline', onPress: () => router.push('/calendar')},
   {id: 'workout', title: 'Workout', detail: 'Routines & logs', icon: 'barbell-outline', onPress: () => router.push({pathname: '/calendar', params: {section: 'workout'}})},
@@ -27,10 +23,6 @@ const modules = [
 ] as const;
 const entrance = FadeInDown.duration(220).reduceMotion(ReduceMotion.System);
 const statusEntrance = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
-
-function openPreset(preset: (typeof presets)[number]['id']) {
-  router.push({pathname: '/calendar', params: {section: 'automation', preset, seed: String(Date.now())}});
-}
 
 function HomeLoadingSkeleton() {
   const t = useTheme();
@@ -91,11 +83,6 @@ function HomeLoadingSkeleton() {
       </View>
 
       <View style={home.section}>
-        <Skeleton width={132} height={12}/>
-        <View style={home.grid}>{tileSkeletons(4)}</View>
-      </View>
-
-      <View style={home.section}>
         <Skeleton width={72} height={12}/>
         <View style={home.grid}>{tileSkeletons(6)}</View>
       </View>
@@ -122,13 +109,41 @@ function HomeLoadingSkeleton() {
 
 export default function Home() {
   const t = useTheme();
-  const {isDark, theme} = useAuth();
+  const {isDark, theme, session} = useAuth();
+  const [profileName, setProfileName] = useState<{userId: string; name: string; error: string} | null>(null);
+  const userId = session?.user.id;
+  useEffect(() => {
+    if (!userId) return undefined;
+    let active = true;
+    const loadDisplayName = async () => {
+      try {
+        const {data, error: loadError} = await supabase.from('profiles')
+          .select('display_name')
+          .eq('id', userId)
+          .maybeSingle();
+        if (!active) return;
+        if (loadError) {
+          setProfileName({userId, name: '', error: 'Your profile name could not be loaded.'});
+          return;
+        }
+        setProfileName({userId, name: data?.display_name?.trim() ?? '', error: ''});
+      } catch {
+        if (active) setProfileName({userId, name: '', error: 'Your profile name could not be loaded.'});
+      }
+    };
+    void loadDisplayName();
+    return () => {
+      active = false;
+    };
+  }, [userId]);
+  const currentProfileName = profileName?.userId === userId ? profileName : null;
+  const displayName = currentProfileName?.name ?? '';
+  const profileError = currentProfileName?.error ?? '';
   const room = useDevice(s => s.data?.room.name ?? 'My Room');
   const deviceName = useDevice(s => s.data?.device.name);
   const relays = useDevice(s => s.data?.relays);
   const commands = useDevice(s => s.data?.commands);
   const gestureEnabled = useDevice(s => s.data?.settings.gesture_enabled);
-  const gestureMode = useDevice(s => s.data?.settings.mode);
   const online = useDevice(s => s.online);
   const cloudReady = useDevice(s => s.cloudReady);
   const disabled = useDevice(s => s.disabled);
@@ -147,8 +162,12 @@ export default function Home() {
     <Screen title={room} loadingSkeleton={<HomeLoadingSkeleton/>} header={
       <View style={home.header}>
         <View style={home.grow}>
-          <Text accessibilityRole="header" style={[home.room, {color: t.text}]}>{room}</Text>
-          <Text style={detail}>Everything under your control</Text>
+          <Text accessibilityRole="header" numberOfLines={1} ellipsizeMode="tail" style={[home.room, {color: t.text}]}>
+            {displayName ? `Welcome, ${displayName}` : room}
+          </Text>
+          <Text style={detail}>
+            {profileError || (displayName ? room : 'Everything under your control')}
+          </Text>
         </View>
         <MotionButton
           accessibilityLabel={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
@@ -189,25 +208,6 @@ export default function Home() {
                 onToggle={state => control(0, state)}
               />
             ) : null}
-          </View>
-
-          <View style={home.section}>
-            <Text accessibilityRole="header" style={[home.heading, {color: t.muted}]}>QUICK AUTOMATIONS</Text>
-            <View style={home.grid}>
-              {presets.map(preset => (
-                <MotionButton key={preset.id} onPress={() => openPreset(preset.id)} style={[home.tile, card]}>
-                  <Ionicons name={preset.icon} size={19}
-                    color={preset.id === 'morning' ? t.warn : t.accent}/>
-                  <Text style={title}>{preset.title}</Text>
-                  <Text style={detail}>{preset.detail}</Text>
-                </MotionButton>
-              ))}
-              <MotionButton onPress={() => router.push('/settings')} style={[home.tile, card]}>
-                <Ionicons name="hand-left-outline" color={t.good} size={19}/>
-                <Text style={title}>Gestures</Text>
-                <Text style={[detail, home.capitalize]}>{gestureEnabled ? `${gestureMode} mode` : 'Disabled'}</Text>
-              </MotionButton>
-            </View>
           </View>
 
           <View style={home.section}>
@@ -265,6 +265,5 @@ const home = StyleSheet.create({
   title: {fontSize: 15, fontWeight: '700'},
   detail: {fontSize: 12, lineHeight: 16},
   time: {fontSize: 13, fontWeight: '700', flexShrink: 1},
-  capitalize: {textTransform: 'capitalize'},
   disabled: {opacity: 0.55},
 });

@@ -108,20 +108,33 @@ function parseRequest(value: unknown) {
   }
   const body = value as Record<string, unknown>;
   const noteId = body.noteId;
+  const ownerId = body.ownerId;
   if (typeof noteId !== 'string' || !UUID_RE.test(noteId)) {
     throw new AuthError('A valid noteId is required.', 400);
+  }
+  if (typeof ownerId !== 'string' || !UUID_RE.test(ownerId)) {
+    throw new AuthError('A valid workspace owner ID is required.', 400);
   }
   if (body.regenerateSummary !== undefined && typeof body.regenerateSummary !== 'boolean') {
     throw new AuthError('regenerateSummary must be a boolean.', 400);
   }
-  return {noteId, regenerateSummary: body.regenerateSummary === true};
+  return {ownerId, noteId, regenerateSummary: body.regenerateSummary === true};
 }
 
-async function getVoiceNote(token: string, userId: string, noteId: string) {
+async function requireNotesAccess(ownerId: string, token: string) {
+  const response = await supabaseAsUser(token, 'rpc/has_household_module_access', {
+    method: 'POST',
+    body: JSON.stringify({p_owner_id: ownerId, p_module_key: 'notes'}),
+  });
+  if (!response.ok) throw new AuthError('Could not verify Notes workspace access.', 502);
+  if (await response.json() !== true) throw new AuthError('Notes workspace access is disabled.', 403);
+}
+
+async function getVoiceNote(token: string, ownerId: string, noteId: string) {
   const query = new URLSearchParams({
     select: '*',
     id: `eq.${noteId}`,
-    user_id: `eq.${userId}`,
+    user_id: `eq.${ownerId}`,
     limit: '1',
   });
   const response = await supabaseAsUser(token, `voice_notes?${query}`);
@@ -132,14 +145,14 @@ async function getVoiceNote(token: string, userId: string, noteId: string) {
 
 async function updateVoiceNote(
   token: string,
-  userId: string,
+  ownerId: string,
   noteId: string,
   currentStatus: VoiceNoteStatus,
   patch: Partial<VoiceNoteRow>,
 ) {
   const query = new URLSearchParams({
     id: `eq.${noteId}`,
-    user_id: `eq.${userId}`,
+    user_id: `eq.${ownerId}`,
     status: `eq.${currentStatus}`,
   });
   const response = await supabaseAsUser(token, `voice_notes?${query}`, {
@@ -251,11 +264,11 @@ function validSummary(value: unknown): Summary {
   };
 }
 
-async function transcribeAudio(note: VoiceNoteRow, userId: string, token: string) {
+async function transcribeAudio(note: VoiceNoteRow, ownerId: string, token: string) {
   const path = note.audio_path;
   if (
     !path || path.split('/').length !== 3
-    || path.split('/')[0] !== userId
+    || path.split('/')[0] !== ownerId
     || path.split('/')[1] !== note.id
     || path.includes('..')
     || path.includes('\\')
@@ -375,22 +388,22 @@ async function summarizeTranscript(
   }
 }
 
-async function processVoiceNote(userId: string, noteId: string, token: string, regenerateSummary: boolean) {
-  let note = await getVoiceNote(token, userId, noteId);
+async function processVoiceNote(ownerId: string, noteId: string, token: string, regenerateSummary: boolean) {
+  let note = await getVoiceNote(token, ownerId, noteId);
   if (!note) throw new AuthError('Voice note was not found.', 404);
   if (note.status === 'transcribing' || note.status === 'summarizing' || note.status === 'uploading') {
     const updatedAt = Date.parse(note.updated_at);
     if (!Number.isFinite(updatedAt) || Date.now() - updatedAt < 10 * 60 * 1000) {
       return {status: 202, note: {id: note.id, status: note.status}};
     }
-    const recovered = await updateVoiceNote(token, userId, noteId, note.status, {
+    const recovered = await updateVoiceNote(token, ownerId, noteId, note.status, {
       status: 'failed',
       error_message: 'Previous processing did not finish. Retrying this voice note.',
     });
     if (recovered.length) {
       note = recovered[0];
     } else {
-      const latest = await getVoiceNote(token, userId, noteId);
+      const latest = await getVoiceNote(token, ownerId, noteId);
       if (!latest) throw new AuthError('Voice note was not found.', 404);
       if (latest.status === 'completed') return {status: 200, note: latest};
       if (latest.status === 'transcribing' || latest.status === 'summarizing' || latest.status === 'uploading') {
@@ -408,12 +421,12 @@ async function processVoiceNote(userId: string, noteId: string, token: string, r
   }
 
   const initialPhase = note.transcript.trim() ? 'summarizing' : 'transcribing';
-  const claimed = await updateVoiceNote(token, userId, noteId, note.status, {
+  const claimed = await updateVoiceNote(token, ownerId, noteId, note.status, {
     status: initialPhase,
     error_message: null,
   });
   if (!claimed.length) {
-    const latest = await getVoiceNote(token, userId, noteId);
+    const latest = await getVoiceNote(token, ownerId, noteId);
     if (!latest) throw new AuthError('Voice note was not found.', 404);
     if (latest.status === 'completed') return {status: 200, note: latest};
     return {status: 202, note: {id: latest.id, status: latest.status}};
@@ -424,10 +437,10 @@ async function processVoiceNote(userId: string, noteId: string, token: string, r
     let transcript = working.transcript;
     let language = working.language;
     if (!transcript.trim()) {
-      const result = await transcribeAudio(working, userId, token);
+      const result = await transcribeAudio(working, ownerId, token);
       transcript = result.transcript;
       language = result.language;
-      const updated = await updateVoiceNote(token, userId, noteId, 'transcribing', {
+      const updated = await updateVoiceNote(token, ownerId, noteId, 'transcribing', {
         transcript,
         language,
         status: 'summarizing',
@@ -437,7 +450,7 @@ async function processVoiceNote(userId: string, noteId: string, token: string, r
     }
 
     const summary = await summarizeTranscript(transcript, language, working.created_at);
-    const completed = await updateVoiceNote(token, userId, noteId, 'summarizing', {
+    const completed = await updateVoiceNote(token, ownerId, noteId, 'summarizing', {
       ...summary,
       status: 'completed',
       error_message: null,
@@ -447,7 +460,7 @@ async function processVoiceNote(userId: string, noteId: string, token: string, r
   } catch (error) {
     const message = error instanceof AuthError ? error.message : 'Voice note processing failed. Retry this note.';
     try {
-      await updateVoiceNote(token, userId, noteId, working.status, {
+      await updateVoiceNote(token, ownerId, noteId, working.status, {
         status: 'failed',
         error_message: message,
       });
@@ -464,9 +477,10 @@ export async function handleRequest(request: Request): Promise<Response> {
     return withCors(Response.json({error: 'Method not allowed.'}, {status: 405, headers: {Allow: 'POST, OPTIONS'}}));
   }
   try {
-    const {userId, token} = await requireAuthenticatedUser(request);
-    const {noteId, regenerateSummary} = parseRequest(await readJsonObject(request));
-    const result = await processVoiceNote(userId, noteId, token, regenerateSummary);
+    const {token} = await requireAuthenticatedUser(request);
+    const {ownerId, noteId, regenerateSummary} = parseRequest(await readJsonObject(request));
+    await requireNotesAccess(ownerId, token);
+    const result = await processVoiceNote(ownerId, noteId, token, regenerateSummary);
     return withCors(Response.json(result.note, {status: result.status}));
   } catch (error) {
     const status = error instanceof AuthError ? error.status : 502;

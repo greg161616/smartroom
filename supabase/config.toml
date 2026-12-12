@@ -10,3 +10,18 @@ verify_jwt = true
 
 [functions.voice-notes-process]
 verify_jwt = true
+
+[functions.eas-build-release]
+verify_jwt = false
+
+[functions.app-update-download]
+verify_jwt = true
+
+[functions.household-invite]
+verify_jwt = true
+
+[functions.household-account-admin]
+verify_jwt = true
+
+[functions.account-registration]
+verify_jwt = false

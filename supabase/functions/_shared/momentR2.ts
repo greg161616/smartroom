@@ -13,8 +13,11 @@ function getR2Config() {
   return {accountId, accessKeyId, secretAccessKey, bucketName, host: `${accountId}.r2.cloudflarestorage.com`};
 }
 
-function toBytes(value: string | Uint8Array): Uint8Array {
-  return typeof value === 'string' ? encoder.encode(value) : value;
+function toBufferSource(value: string | Uint8Array): ArrayBuffer {
+  const bytes = typeof value === 'string' ? encoder.encode(value) : value;
+  const buffer = new ArrayBuffer(bytes.byteLength);
+  new Uint8Array(buffer).set(bytes);
+  return buffer;
 }
 
 function toHex(bytes: Uint8Array): string {
@@ -22,13 +25,13 @@ function toHex(bytes: Uint8Array): string {
 }
 
 async function sha256Hex(value: string | Uint8Array): Promise<string> {
-  return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', toBytes(value))));
+  return toHex(new Uint8Array(await crypto.subtle.digest('SHA-256', toBufferSource(value))));
 }
 
 async function hmac(key: string | Uint8Array, value: string): Promise<Uint8Array> {
   const cryptoKey = await crypto.subtle.importKey(
     'raw',
-    toBytes(key),
+    toBufferSource(key),
     {name: 'HMAC', hash: 'SHA-256'},
     false,
     ['sign'],

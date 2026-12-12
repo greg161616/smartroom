@@ -49,6 +49,10 @@ export function ReminderService() {
   const handledResponseRef = useRef('');
 
   const openNotification = useCallback((data: Record<string, unknown> | undefined) => {
+    if (data?.type === 'moment_shared') {
+      router.push({pathname: '/notes', params: {showMoments: '1'}} as never);
+      return;
+    }
     if (data?.path === '/notes') {
       router.push('/notes' as never);
       return;
@@ -112,6 +116,7 @@ export function ReminderService() {
                     body: notification.body,
                     sound: true,
                     data: {
+                      ...notification.data,
                       path: typeof notification.data.path === 'string'
                         ? notification.data.path
                         : '/activity?section=notifications',

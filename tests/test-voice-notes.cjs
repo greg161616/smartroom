@@ -94,7 +94,7 @@ class AuthError extends Error {
   }
 }
 
-function makeAuth() {
+function makeAuth(hasNotesAccess = true) {
   return {
     AuthError,
     jsonError: (error, fallbackStatus = 400) => Response.json(
@@ -109,6 +109,7 @@ function makeAuth() {
       return {userId, token};
     },
     supabaseAsUser: async (_token, pathValue, init = {}) => {
+      if (pathValue === 'rpc/has_household_module_access') return Response.json(hasNotesAccess);
       databaseCalls += 1;
       const query = new URLSearchParams(pathValue.split('?')[1]);
       if (query.get('id') !== `eq.${noteId}` || query.get('user_id') !== `eq.${userId}`) {
@@ -137,7 +138,7 @@ function makeRequest(body, token = 'user-token', method = 'POST') {
       ...(token ? {Authorization: `Bearer ${token}`} : {}),
       ...(body === undefined ? {} : {'Content-Type': 'application/json'}),
     },
-    ...(body === undefined ? {} : {body: JSON.stringify(body)}),
+    ...(body === undefined ? {} : {body: JSON.stringify({ownerId: userId, ...body})}),
   });
 }
 
@@ -183,6 +184,16 @@ async function run() {
 
   const invalidId = await api.handleRequest(makeRequest({noteId: 'not-a-uuid'}));
   assert.equal(invalidId.status, 400);
+
+  const deniedApi = loadTypeScript('../supabase/functions/voice-notes-process/index.ts', {
+    '../_shared/momentAuth.ts': makeAuth(false),
+  });
+  const denied = await deniedApi.handleRequest(makeRequest({
+    ownerId: '123e4567-e89b-42d3-a456-426614174099',
+    noteId,
+  }));
+  assert.equal(denied.status, 403, 'processing requires an explicit Notes grant for the requested workspace');
+  assert.equal(databaseCalls, 0, 'denied processing does not read voice-note records');
 
   const completed = await api.handleRequest(makeRequest({noteId}));
   assert.equal(completed.status, 200);
@@ -263,11 +274,11 @@ async function run() {
       },
     },
   });
-  await assert.rejects(client.processVoiceNote(noteId), /GROQ_API_KEY is not configured/);
+  await assert.rejects(client.processVoiceNote(userId, noteId), /GROQ_API_KEY is not configured/);
   edgeFunctionError = Object.assign(new Error('Edge Function returned a non-2xx status code'), {
     context: new Response('upstream error', {status: 502}),
   });
-  await assert.rejects(client.processVoiceNote(noteId), /HTTP 502.*non-JSON error response/);
+  await assert.rejects(client.processVoiceNote(userId, noteId), /HTTP 502.*non-JSON error response/);
   console.log('Voice Notes Supabase Edge Function checks passed (authentication, validation, processing, and idempotency).');
 }
 

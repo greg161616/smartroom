@@ -57,6 +57,7 @@ import {
 } from '../../components/CalendarEditors';
 
 const PURPLE = '#A855F7';
+const CALENDAR_ADD_FAB_BOTTOM = 132;
 type Section = 'dashboard' | 'calendar' | 'automation' | 'workout' | 'salary';
 type EventReminder = {id: string; event_id: string; offset_minutes: number; enabled: boolean};
 type AttendanceRecord = {
@@ -1304,7 +1305,7 @@ const styles = StyleSheet.create({
     borderRadius: 14,
     borderWidth: 1,
   },
-  fabContainer: {position: 'absolute', right: 18, bottom: 84, alignItems: 'flex-end', gap: 10},
+  fabContainer: {position: 'absolute', right: 18, bottom: CALENDAR_ADD_FAB_BOTTOM, alignItems: 'flex-end', gap: 10},
   fabMenu: {alignItems: 'flex-end', gap: 8},
   fabChoice: {
     flexDirection: 'row',

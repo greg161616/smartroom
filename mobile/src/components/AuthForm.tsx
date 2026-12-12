@@ -1,17 +1,27 @@
 import React, {useState} from 'react';
 import {
-  Alert,
+  ActivityIndicator,
   Image,
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
+  Text,
 } from 'react-native';
 import {Link, router} from 'expo-router';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {supabase} from '../lib/supabase';
 import {useAuth} from '../contexts/AppContext';
 import {useTheme, Txt, Card, Button, Field, styles, err} from './ui';
+import {functionErrorMessage} from '../lib/functionErrorMessage';
+
+function normalizedEmail(value: string) {
+  return value.trim().toLowerCase();
+}
+
+function isValidEmail(value: string) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail(value));
+}
 
 export function AuthForm({signup}: {signup: boolean}) {
   const t = useTheme();
@@ -19,49 +29,96 @@ export function AuthForm({signup}: {signup: boolean}) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const [requestSubmitted, setRequestSubmitted] = useState(false);
 
   async function submit() {
-    if (!email.trim() || password.length < 6) {
-      Alert.alert('Enter your email and a password of at least 6 characters.');
+    const accountEmail = normalizedEmail(email);
+    if (!isValidEmail(accountEmail)) {
+      setError('Enter a valid email address.');
+      return;
+    }
+    if (!signup && password.length < 6) {
+      setError('Use a password with at least 6 characters.');
       return;
     }
 
     setBusy(true);
+    setError('');
+    setMessage('');
     try {
-      const {data, error} = signup
-        ? await supabase.auth.signUp({email: email.trim(), password})
-        : await supabase.auth.signInWithPassword({email: email.trim(), password});
-      if (error) throw error;
-      if (signup && !data.session) {
-        Alert.alert('Verify email', 'Confirm your email, then return to sign in.');
-        router.replace('/login');
+      if (signup) {
+        const {error: requestError} = await supabase.functions.invoke('account-registration', {
+          body: {action: 'submit', email: accountEmail},
+        });
+        if (requestError) {
+          throw new Error(await functionErrorMessage(requestError, 'account-registration'));
+        }
+        setEmail('');
+        setRequestSubmitted(true);
+        setMessage('Your request was submitted. If approved, a temporary password will be sent to this email.');
+      } else {
+        const {error: signInError} = await supabase.auth.signInWithPassword({email: accountEmail, password});
+        if (signInError) throw signInError;
       }
-    } catch (error) {
-      Alert.alert('Authentication', err(error));
+    } catch (submitError) {
+      setError(signup
+        ? `Account request could not be submitted: ${err(submitError)}`
+        : `Authentication failed: ${err(submitError)}`);
     } finally {
       setBusy(false);
     }
   }
 
   async function sendSignInLink() {
-    if (!email.trim()) {
-      Alert.alert('Enter your account email first.');
+    const accountEmail = normalizedEmail(email);
+    if (!isValidEmail(accountEmail)) {
+      setError('Enter a valid account email first.');
       return;
     }
 
     setBusy(true);
+    setError('');
+    setMessage('');
     try {
-      const {error} = await supabase.auth.signInWithOtp({
-        email: email.trim(),
+      const {error: linkError} = await supabase.auth.signInWithOtp({
+        email: accountEmail,
         options: {
           emailRedirectTo: 'mobile://invite',
           shouldCreateUser: false,
         },
       });
-      if (error) throw error;
-      Alert.alert('Check your email', 'Use the sign-in link sent to your account email.');
-    } catch (error) {
-      Alert.alert('Sign-in link', err(error));
+      if (linkError) throw linkError;
+      setMessage('Check your email for the sign-in link.');
+    } catch (linkError) {
+      setError(`Sign-in link could not be sent: ${err(linkError)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendPasswordReset() {
+    const accountEmail = normalizedEmail(email);
+    if (!isValidEmail(accountEmail)) {
+      setError('Enter a valid account email first.');
+      return;
+    }
+
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const {error: resetError} = await supabase.auth.resetPasswordForEmail(accountEmail, {
+        redirectTo: 'mobile://invite',
+      });
+      if (resetError) throw resetError;
+      router.push({
+        pathname: '/reset-password',
+        params: {mode: 'otp', email: accountEmail},
+      });
+    } catch (resetError) {
+      setError(`Password reset code could not be sent: ${err(resetError)}`);
     } finally {
       setBusy(false);
     }
@@ -84,24 +141,78 @@ export function AuthForm({signup}: {signup: boolean}) {
           <Txt big>SmartRoom</Txt>
           <Txt muted>Your room, your control.</Txt>
           <Card>
-            <Field value={email} onChangeText={setEmail} placeholder="Email" />
-            <Field value={password} onChangeText={setPassword} placeholder="Password" secure />
-            <Button
-              label={busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}
-              disabled={busy}
-              onPress={() => void submit()}
-            />
-            {!signup ? (
-              <Button
-                label={busy ? 'Please wait…' : 'Email me a sign-in link'}
-                secondary
-                disabled={busy}
-                onPress={() => void sendSignInLink()}
-              />
-            ) : null}
+            {signup ? (
+              requestSubmitted ? (
+                <>
+                  <Txt big>Request submitted</Txt>
+                  <Txt muted>{message}</Txt>
+                </>
+              ) : (
+                <>
+                  <Txt big>Request an account</Txt>
+                  <Txt muted>Your email will be sent to the developer for approval.</Txt>
+                  <Field
+                    value={email}
+                    onChangeText={setEmail}
+                    placeholder="Email"
+                    editable={!busy}
+                    maxLength={320}
+                  />
+                  {busy ? <ActivityIndicator color={t.accent} /> : null}
+                  <Button
+                    label={busy ? 'Submitting…' : 'Submit request'}
+                    disabled={busy}
+                    onPress={() => void submit()}
+                  />
+                </>
+              )
+            ) : (
+              <>
+                <Field
+                  value={email}
+                  onChangeText={setEmail}
+                  placeholder="Email"
+                  editable={!busy}
+                  maxLength={320}
+                />
+                <Field
+                  value={password}
+                  onChangeText={setPassword}
+                  placeholder="Password"
+                  secure
+                  editable={!busy}
+                />
+                {busy ? <ActivityIndicator color={t.accent} /> : null}
+                <Button
+                  label={busy ? 'Please wait…' : 'Sign in'}
+                  disabled={busy}
+                  onPress={() => void submit()}
+                />
+                <Button
+                  label={busy ? 'Please wait…' : 'Email me a sign-in link'}
+                  secondary
+                  disabled={busy}
+                  onPress={() => void sendSignInLink()}
+                />
+                <Button
+                  label={busy ? 'Please wait…' : 'Forgot password?'}
+                  secondary
+                  disabled={busy}
+                  onPress={() => void sendPasswordReset()}
+                />
+                <Button
+                  label="I have a reset code"
+                  secondary
+                  disabled={busy}
+                  onPress={() => router.push({pathname: '/reset-password', params: {mode: 'otp'}})}
+                />
+              </>
+            )}
+            {error ? <Text style={{color: t.bad}}>{error}</Text> : null}
+            {message && !signup ? <Txt muted>{message}</Txt> : null}
             <Link href={signup ? '/login' : '/register'} asChild>
               <Pressable style={{padding: 12}}>
-                <Txt color={t.accent}>{signup ? 'Back to sign in' : 'Create account'}</Txt>
+                <Txt color={t.accent}>{signup ? 'Back to sign in' : 'Request an account'}</Txt>
               </Pressable>
             </Link>
           </Card>

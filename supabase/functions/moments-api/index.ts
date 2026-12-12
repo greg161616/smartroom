@@ -6,7 +6,6 @@ import {
   isOwnedObjectKey,
   isValidUuid,
   jsonError,
-  queueMomentCapturePush,
   readJsonObject,
   requireAuthenticatedUser,
   supabaseAsUser,
@@ -23,6 +22,8 @@ import {
 
 type MomentRow = Record<string, unknown> & {
   id: string;
+  user_id: string;
+  posted_by: string | null;
   object_key: string;
   file_size: number;
   mime_type: string;
@@ -34,8 +35,23 @@ async function findMoment(token: string, filter: string) {
   return await response.json() as {id: string; object_key: string}[];
 }
 
-async function uploadUrl(request: Request, userId: string, token: string): Promise<Response> {
-  const body = await readJsonObject(request);
+async function requireWorkspaceOwnerId(
+  body: Record<string, unknown>,
+  userId: string,
+  token: string,
+): Promise<string> {
+  const ownerId = body.ownerId === undefined ? userId : body.ownerId;
+  if (!isValidUuid(ownerId)) throw new AuthError('Invalid workspace owner ID.', 400);
+  const access = await supabaseAsUser(token, 'rpc/has_household_module_access', {
+    method: 'POST',
+    body: JSON.stringify({p_owner_id: ownerId, p_module_key: 'moments'}),
+  });
+  if (!access.ok) throw new AuthError('Could not verify Moment workspace access.', 502);
+  if (await access.json() !== true) throw new AuthError('Moment workspace access is disabled.', 403);
+  return ownerId;
+}
+
+async function uploadUrl(body: Record<string, unknown>, ownerId: string, token: string): Promise<Response> {
   const mimeType = body.mimeType;
   const fileSize = body.fileSize;
   const momentId = body.momentId === undefined ? crypto.randomUUID() : body.momentId;
@@ -46,8 +62,8 @@ async function uploadUrl(request: Request, userId: string, token: string): Promi
   }
 
   const extension = extensionForMime(mimeType);
-  const objectKey = `moments/${userId}/${momentId}.${extension}`;
-  const uploadKey = `moment-uploads/${userId}/${momentId}.${extension}`;
+  const objectKey = `moments/${ownerId}/${momentId}.${extension}`;
+  const uploadKey = `moment-uploads/${ownerId}/${momentId}.${extension}`;
   const existingId = await findMoment(token, `id=eq.${momentId}`);
   let recoverExisting = false;
   if (existingId.length > 0) {
@@ -130,19 +146,24 @@ async function completeExistingMoment(
   return verifySuccess(existing, objectKey);
 }
 
-async function verifyUpload(body: Record<string, unknown>, userId: string, token: string): Promise<Response> {
+async function verifyUpload(
+  body: Record<string, unknown>,
+  ownerId: string,
+  userId: string,
+  token: string,
+): Promise<Response> {
   const {momentId, objectKey, uploadKey, mimeType, fileSize} = body;
   const caption = body.caption === undefined ? '' : body.caption;
   const capturedAtRaw = body.capturedAt === undefined ? new Date().toISOString() : body.capturedAt;
   if (!isValidUuid(momentId)) throw new AuthError('Invalid moment ID.', 400);
-  if (!isOwnedObjectKey(userId, objectKey)) throw new AuthError('Unauthorized object key.', 403);
+  if (!isOwnedObjectKey(ownerId, objectKey)) throw new AuthError('Unauthorized object key.', 403);
   if (!isAllowedMimeType(mimeType)) throw new AuthError('Unsupported image type.', 400);
   if (typeof fileSize !== 'number' || !Number.isInteger(fileSize) || fileSize <= 0 || fileSize > MAX_MOMENT_BYTES) {
     throw new AuthError('Invalid image size.', 400);
   }
   const extension = extensionForMime(mimeType);
-  const expectedObjectKey = `moments/${userId}/${momentId}.${extension}`;
-  const expectedUploadKey = `moment-uploads/${userId}/${momentId}.${extension}`;
+  const expectedObjectKey = `moments/${ownerId}/${momentId}.${extension}`;
+  const expectedUploadKey = `moment-uploads/${ownerId}/${momentId}.${extension}`;
   if (objectKey !== expectedObjectKey || uploadKey !== expectedUploadKey) {
     throw new AuthError('Moment ID does not match the storage key.', 400);
   }
@@ -164,7 +185,8 @@ async function verifyUpload(body: Record<string, unknown>, userId: string, token
     headers: {Prefer: 'return=representation'},
     body: JSON.stringify({
       id: momentId,
-      user_id: userId,
+      user_id: ownerId,
+      posted_by: userId,
       object_key: objectKey,
       caption: caption.trim(),
       file_size: inspected.contentLength,
@@ -193,7 +215,7 @@ async function verifyUpload(body: Record<string, unknown>, userId: string, token
     await copyR2Object(uploadKey, objectKey, mimeType);
   } catch (finalizeError) {
     try {
-      const rollback = await supabaseAsUser(token, `moments?id=eq.${momentId}&user_id=eq.${userId}`, {method: 'DELETE'});
+      const rollback = await supabaseAsUser(token, `moments?id=eq.${momentId}&user_id=eq.${ownerId}`, {method: 'DELETE'});
       if (!rollback.ok) throw new AuthError('Moment finalization failed; retry to complete or remove this upload.', 502);
     } catch (rollbackError) {
       if (rollbackError instanceof AuthError) throw rollbackError;
@@ -215,13 +237,12 @@ async function verifyUpload(body: Record<string, unknown>, userId: string, token
   return verifySuccess(inserted[0], objectKey);
 }
 
-async function viewUrls(request: Request, userId: string, token: string): Promise<Response> {
-  const body = await readJsonObject(request);
+async function viewUrls(body: Record<string, unknown>, ownerId: string, token: string): Promise<Response> {
   if (!Array.isArray(body.objectKeys)) throw new AuthError('objectKeys array is required.', 400);
   if (body.objectKeys.length > 60) throw new AuthError('At most 60 image keys may be requested at once.', 400);
   const uniqueKeys = new Set<string>();
   for (const key of body.objectKeys) {
-    if (!isOwnedObjectKey(userId, key)) throw new AuthError('Unauthorized object key requested.', 403);
+    if (!isOwnedObjectKey(ownerId, key)) throw new AuthError('Unauthorized object key requested.', 403);
     uniqueKeys.add(key);
   }
   const keys = [...uniqueKeys];
@@ -229,7 +250,7 @@ async function viewUrls(request: Request, userId: string, token: string): Promis
 
   const params = new URLSearchParams({
     select: 'object_key',
-    user_id: `eq.${userId}`,
+    user_id: `eq.${ownerId}`,
     object_key: `in.(${keys.map(key => `"${key}"`).join(',')})`,
   });
   const lookup = await supabaseAsUser(token, `moments?${params.toString()}`);
@@ -248,23 +269,36 @@ async function viewUrls(request: Request, userId: string, token: string): Promis
   return Response.json({urls});
 }
 
-async function deleteMoment(request: Request, userId: string, token: string): Promise<Response> {
-  const body = await readJsonObject(request);
+async function deleteMoment(
+  body: Record<string, unknown>,
+  ownerId: string,
+  userId: string,
+  token: string,
+): Promise<Response> {
   const momentId = body.momentId;
   if (!isValidUuid(momentId)) throw new AuthError('Valid momentId is required.', 400);
   const lookup = await supabaseAsUser(
     token,
-    `moments?select=id,object_key,mime_type&id=eq.${momentId}&user_id=eq.${userId}&limit=1`,
+    `moments?select=id,user_id,posted_by,object_key,mime_type&id=eq.${momentId}&user_id=eq.${ownerId}&limit=1`,
   );
   if (!lookup.ok) throw new AuthError('Could not look up moment.', 502);
-  const rows = await lookup.json() as {id: string; object_key: string; mime_type: string}[];
+  const rows = await lookup.json() as {
+    id: string;
+    user_id: string;
+    posted_by: string | null;
+    object_key: string;
+    mime_type: string;
+  }[];
   if (!rows.length) throw new AuthError('Moment not found.', 404);
   const target = rows[0];
-  if (!isOwnedObjectKey(userId, target.object_key)) throw new AuthError('Invalid moment object key.', 403);
+  if (target.posted_by !== userId && target.user_id !== userId) {
+    throw new AuthError('Only the moment author or workspace owner can delete this moment.', 403);
+  }
+  if (!isOwnedObjectKey(ownerId, target.object_key)) throw new AuthError('Invalid moment object key.', 403);
   if (!isAllowedMimeType(target.mime_type)) throw new AuthError('Invalid moment image type.', 502);
   await deleteR2Object(target.object_key);
-  await deleteR2Object(`moment-uploads/${userId}/${momentId}.${extensionForMime(target.mime_type)}`);
-  const deletion = await supabaseAsUser(token, `moments?id=eq.${momentId}&user_id=eq.${userId}`, {method: 'DELETE'});
+  await deleteR2Object(`moment-uploads/${ownerId}/${momentId}.${extensionForMime(target.mime_type)}`);
+  const deletion = await supabaseAsUser(token, `moments?id=eq.${momentId}&user_id=eq.${ownerId}`, {method: 'DELETE'});
   if (!deletion.ok) throw new AuthError('Image was deleted, but moment metadata could not be removed. Retry deletion.', 502);
   return Response.json({deleted: true, id: momentId});
 }
@@ -282,24 +316,22 @@ export async function handleRequest(request: Request): Promise<Response> {
 
   try {
     const {userId, token} = await requireAuthenticatedUser(request);
+    const body = await readJsonObject(request);
+    const ownerId = await requireWorkspaceOwnerId(body, userId, token);
     let response: Response;
     switch (endpoint) {
       case 'upload-url':
-        response = await uploadUrl(request, userId, token);
+        response = await uploadUrl(body, ownerId, token);
         break;
       case 'verify': {
-        const body = await readJsonObject(request);
-        response = await verifyUpload(body, userId, token);
-        if (body.fromCamera === true && isValidUuid(body.momentId)) {
-          await queueMomentCapturePush(userId, body.momentId);
-        }
+        response = await verifyUpload(body, ownerId, userId, token);
         break;
       }
       case 'view-urls':
-        response = await viewUrls(request, userId, token);
+        response = await viewUrls(body, ownerId, token);
         break;
       case 'delete':
-        response = await deleteMoment(request, userId, token);
+        response = await deleteMoment(body, ownerId, userId, token);
         break;
       default:
         return withCors(Response.json({error: 'Endpoint not found.'}, {status: 404}));

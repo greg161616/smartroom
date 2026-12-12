@@ -18,27 +18,48 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
 
 ## Push notifications
 
-1. Apply the pending Supabase migrations through `../supabase/023.sql`, then apply `../supabase/024.sql`. The push pipeline covers app notifications, calendar/workout reminders, and camera-based Instant Moments captures. Gallery imports do not generate capture alerts.
+1. Apply pending Supabase migrations through `../supabase/033.sql` in order. Migration 029 enables one Moment notification per eligible recipient and expires unviewed Moments from the peek feed after 24 hours. Migration 031 limits profile gender choices to Male/Female and makes Notes, Calendar, Workouts, Moments, and Activity available to every household member by default. Migration 032 adds the private account registration approval queue. Migration 033 allows accounts to delete only their own notifications.
 2. In **Settings → App permissions**, allow notifications. Remote push requires an EAS development or production build; Expo Go does not provide remote push tokens. Configure FCM v1 credentials for Android (`com.smartroom.iot`) and APNs for iOS, then rebuild and reinstall the app.
-3. Household notification routing follows the account and module permissions described in [Multiple accounts and workspace access](#multiple-accounts-and-workspace-access). Salary, attendance, workout, and Moments notifications are only shared when the member has both Activity access and access to the source module.
-4. Migration 024 schedules push retries with `pg_cron`/`pg_net`. If Expo push access-token security is enabled, store `expo_push_access_token` in Supabase Vault. Camera captures enqueue after their verified upload completes; event and other scheduled reminders are created by the automation processor.
+3. Household notification routing follows the account and module permissions described in [Multiple accounts and workspace access](#multiple-accounts-and-workspace-access). Salary and IoT notifications require their respective owner-controlled access; Moment notifications go to other members who opted in.
+4. Migration 024 schedules push retries with `pg_cron`/`pg_net`. If Expo push access-token security is enabled, store `expo_push_access_token` in Supabase Vault. Moment notifications are created with their verified upload; event and other scheduled reminders are created by the automation processor.
 
 ## Multiple accounts and workspace access
 
 Each person signs in with a separate Supabase Auth account. To enable owner-controlled private modules:
 
-1. Apply `../supabase/027.sql` after `../supabase/026.sql` in the same Supabase project. Migration 027 adds email invitations, default-deny module grants, workspace-aware RLS, and member notification filtering. Do not apply it before migrations 024–026.
+1. Apply `../supabase/027.sql` after `../supabase/026.sql`, then apply `../supabase/028.sql`, `../supabase/029.sql`, `../supabase/030.sql`, `../supabase/031.sql`, `../supabase/032.sql`, and `../supabase/033.sql` in the same Supabase project. Migration 027 adds email invitations, owner-controlled restricted-module grants, workspace-aware RLS, and member notification filtering. Migration 028 adds shared Moments, per-viewer peeking, reactions, and comments. Migration 029 adds unique peer notifications and 24-hour peek expiry. Migration 030 adds private birthday/gender profile fields and the owner-independent profile-save RPC. Migration 031 limits gender to Male/Female and makes Notes, Calendar, Workouts, Moments, and Activity available automatically; only IoT, Salary, and Other remain owner-controlled. Migration 032 stores public registration requests privately until the configured approver approves or declines them. Migration 033 grants notification deletion only for the signed-in account's own rows. Do not apply these before migrations 024–026.
 2. In **Supabase → Authentication → URL Configuration → Redirect URLs**, allow the exact native redirect `mobile://invite`. Email authentication must be enabled. Configure SMTP/custom email delivery if the project's default Auth email limits are insufficient.
-3. Deploy the authenticated invitation function from the repository root:
+3. Deploy the authenticated household account functions from the repository root:
 
    ```powershell
    npx --yes supabase@latest functions deploy household-invite --project-ref YOUR_PROJECT_REF
+   npx --yes supabase@latest functions deploy household-account-admin --project-ref YOUR_PROJECT_REF
+   npx --yes supabase@latest functions deploy account-registration --project-ref YOUR_PROJECT_REF
    ```
 
-4. Build or update the app, then sign in as the workspace owner. In **Settings → Accounts and module access**, invite a member by email. After they follow the emailed link, the owner can independently enable or revoke IoT, Salary, Notes/voice notes, Calendar, Workouts, Moments, Activity/notifications, and Other. Access starts disabled, and only the owner can change grants.
+4. In **Supabase → Project Settings → Edge Functions → Secrets**, set `ACCOUNT_APPROVER_EMAIL` to the exact email of the owner account that may approve requests. Also set `GMAIL_SMTP_USERNAME`, `GMAIL_SMTP_APP_PASSWORD`, and `GMAIL_SMTP_FROM_EMAIL` for approval/decline messages. These are server-side secrets; the Gmail App Password is also entered in Auth SMTP Settings below, but never in Expo or the APK.
+5. Build or update the app. A new user selects **Request an account** and submits their email; no Auth account is created yet. The configured approver sees requests in **Settings → Account → Accounts and module access** and can approve or decline them. Approval creates a confirmed Auth account, adds it to the approver's household, and emails a randomly generated temporary password. Decline emails the note “Please be friend with the developer first.” Existing owners can still manually create accounts. Notes, Calendar, Workouts, Moments, and Activity are available automatically; IoT, Salary, and Other remain owner-controlled. The owner can later edit member details, send password-reset codes, remove access, or permanently delete a Supabase account.
+6. Members can sign in with the emailed temporary password or choose **Forgot password?** to request a 6-digit code and set a new password. After joining, the app opens the owner's workspace; members do not see their personal workspace data while using that shared workspace. Leaving the last shared workspace returns the account to its own workspace.
 5. Members can sign in with their existing password or use **Email me a sign-in link** on the login screen. After joining, the app opens the owner's workspace; members do not see their personal workspace data while using that shared workspace. Leaving the last shared workspace returns the account to its own workspace.
 
 The invitation function uses Supabase Auth email delivery and the app's `mobile` deep-link scheme; it does not require Firebase or an additional third-party invite service. The existing private R2 configuration is still required for Moments. Apply the migration and deploy the functions only to the project configured by the app's `EXPO_PUBLIC_SUPABASE_URL`.
+
+Settings is divided into **IoT** (room/light names, gesture control, and clock), **Theme and color** (card theme and background), and **Account** (module access, account details, app permissions, and updates), navigated with the menu button. On first sign-in, or when required profile details are missing, users must provide a display name, birthday, and gender before entering the app. Birthday and gender stay private to that account; only the display name is shared within the household. On the sign-in screen, choose **Forgot password?**, enter the account email, verify the 6-digit email code, and set a new password twice. If an owner sent the code, choose **I have a reset code** instead. The `mobile://invite` redirect must be allow-listed in Supabase Auth URL Configuration. Supabase provides `SUPABASE_SERVICE_ROLE_KEY` to Edge Functions; never add it to the app or `mobile/.env`.
+
+## Supabase Auth Gmail SMTP and email OTP
+
+Configure delivery in the Supabase Dashboard; Gmail credentials never belong in the Expo project, environment variables, or app build.
+
+1. In Google Account security, enable 2-Step Verification and create an **App Password** for Supabase. Use the generated App Password, not your normal Gmail password.
+2. In **Supabase → Authentication → SMTP Settings**, enable custom SMTP and enter:
+   - Host: `smtp.gmail.com`
+   - Port: `465` (SSL/TLS)
+   - Username: your full Gmail address
+   - Password: the Google App Password
+   - Sender email: the same Gmail address; sender name: `SmartRoom`
+3. In **Authentication → Providers → Email**, keep Email enabled. In **Authentication → Email Templates**, set the password recovery template to display the numeric code using `{{ .Token }}`. Set the confirmation template to `{{ .Token }}` if you later enable direct email-confirmed signups. Keep the existing Magic Link template unchanged if using **Email me a sign-in link**.
+4. Save the settings. Keep `mobile://invite` in the allowed redirect URLs for existing email links; signup and password recovery code entry work in-app and do not require a redirect.
+5. Test the approval path: request an account with a new email, sign in as the configured approver, refresh the request list, and approve or decline. Confirm the selected Gmail inbox receives the expected message. For an approved account, sign in with the temporary password; then choose **Forgot password?**, request a six-digit code, verify it, and set a new password twice. Resend is available after the in-app cooldown.
 
 ## In-app app updates
 

@@ -22,11 +22,11 @@ import type {CameraType} from 'expo-camera';
 import {Ionicons} from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImageManipulator from 'expo-image-manipulator';
-import * as ImagePicker from 'expo-image-picker';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useAuth} from '../contexts/AppContext';
 import {useWorkspace} from '../contexts/WorkspaceContext';
 import {useTheme, err} from './ui';
+import MomentSocial from './MomentSocial';
 import {supabase} from '../lib/supabase';
 import {momentsApi, uploadMomentImage} from '../lib/momentsApi';
 import {
@@ -41,10 +41,13 @@ import {
 const PAGE_SIZE = 36;
 const MAX_COMPRESSED_BYTES = 300 * 1024;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
+const PEEK_DURATION_MS = 24 * 60 * 60 * 1000;
+const MOMENTS_PEEK_BOTTOM =290;
 
 type MomentRecord = {
   id: string;
   user_id: string;
+  posted_by: string | null;
   object_key: string;
   caption: string;
   file_size: number;
@@ -57,6 +60,8 @@ type MomentRecord = {
 
 type GalleryMoment = {
   id: string;
+  postedBy?: string | null;
+  createdAt?: string;
   caption: string;
   capturedAt: string;
   isFavorite: boolean;
@@ -113,6 +118,8 @@ function timeLabel(value: string) {
 function recordToGallery(record: MomentRecord, viewUrl: string): GalleryMoment {
   return {
     id: record.id,
+    postedBy: record.posted_by,
+    createdAt: record.created_at,
     caption: record.caption,
     capturedAt: record.captured_at,
     isFavorite: record.is_favorite,
@@ -317,7 +324,7 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
       <GestureDetector gesture={pan} touchAction="none">
         <View style={styles.deckStage} accessible accessibilityRole="adjustable"
           accessibilityLabel="Recent photos"
-          accessibilityValue={{text: items.length ? `Photo ${index + 1} of ${items.length}` : 'No recent photos'}}
+          accessibilityValue={{text: items.length ? `Photo ${index + 1} of ${items.length}` : 'No new shared photos'}}
           accessibilityActions={[{name: 'increment', label: index + 1 === cameraIndex ? 'Open camera' : 'Next photo'}, {name: 'decrement', label: 'Previous photo'}]}
           onAccessibilityAction={({nativeEvent}) => {
             const step = nativeEvent.actionName === 'increment' ? 1 : nativeEvent.actionName === 'decrement' ? -1 : 0;
@@ -341,16 +348,21 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
 export default function MomentsTab({
   galleryVisible,
   onCloseGallery,
+  onOpenGallery,
+  onMomentPosted,
   cameraTrigger = 0,
 }: {
   galleryVisible: boolean;
   onCloseGallery: () => void;
+  onOpenGallery: () => void;
+  onMomentPosted: () => void;
   cameraTrigger?: number;
 }) {
   const t = useTheme();
-  const {background} = useAuth();
+  const {background, session} = useAuth();
   const {workspaceOwnerId, canAccess} = useWorkspace();
   const userId = workspaceOwnerId;
+  const viewerId = session?.user.id ?? '';
   const momentsAllowed = canAccess('moments');
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const {width: windowWidth, height: windowHeight} = useWindowDimensions();
@@ -362,6 +374,8 @@ export default function MomentsTab({
   const cameraPreviewSize = Math.max(220, Math.min(windowWidth - 32, windowHeight * 0.56 || windowWidth - 32, 460));
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [moments, setMoments] = useState<GalleryMoment[]>([]);
+  const [peekMoments, setPeekMoments] = useState<GalleryMoment[]>([]);
+  const [peekSessionMoments, setPeekSessionMoments] = useState<GalleryMoment[]>([]);
   const [pending, setPending] = useState<PendingMoment[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -374,11 +388,10 @@ export default function MomentsTab({
   const [cameraError, setCameraError] = useState('');
   const [capturing, setCapturing] = useState(false);
   const canTakePhoto = cameraReady && !cameraError && !capturing;
-  const [viewerScope, setViewerScope] = useState<'all' | 'recent'>('all');
+  const [viewerScope, setViewerScope] = useState<'all' | 'peek'>('all');
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const viewerListRef = useRef<FlatList<GalleryMoment>>(null);
   const pendingAdvanceFrom = useRef<string | null>(null);
-  const [now, setNow] = useState(Date.now);
   const [deleteTarget, setDeleteTarget] = useState<GalleryMoment | null>(null);
   const [busyAction, setBusyAction] = useState('');
   const loadingRef = useRef(false);
@@ -390,11 +403,7 @@ export default function MomentsTab({
   const urlRefreshLocksRef = useRef(new Set<string>());
   const generationRef = useRef(0);
   const requestGenerationRef = useRef(0);
-
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000);
-    return () => clearInterval(timer);
-  }, []);
+  const viewedMomentIdsRef = useRef(new Set<string>());
 
   const updatePending = useCallback((id: string, changes: Partial<PendingMoment>) => {
     setPending(current => {
@@ -404,8 +413,62 @@ export default function MomentsTab({
     });
   }, []);
 
+  const loadPeekMoments = useCallback(async () => {
+    if (!userId || !momentsAllowed) return;
+    try {
+      const {data, error: feedError} = await supabase.rpc('list_unseen_moments', {
+        p_owner_id: userId,
+        p_limit: 100,
+      });
+      if (feedError) throw feedError;
+      const records = (data ?? []) as MomentRecord[];
+      const urls: Record<string, {url: string; expiresAt: number}> = {};
+      for (let index = 0; index < records.length; index += 60) {
+        const batch = records.slice(index, index + 60);
+        const signed = await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {
+          ownerId: userId,
+          objectKeys: batch.map(record => record.object_key),
+        });
+        Object.assign(urls, signed.urls);
+      }
+      setPeekMoments(records.map(record =>
+        recordToGallery(record, urls[record.object_key]?.url ?? ''),
+      ));
+    } catch (loadError) {
+      setError(`Could not load new shared moments: ${err(loadError)}`);
+    }
+  }, [momentsAllowed, userId]);
+
+  useEffect(() => {
+    const expiresAt = peekMoments.reduce((earliest, moment) => {
+      if (!moment.createdAt) return earliest;
+      const timestamp = Date.parse(moment.createdAt);
+      return Number.isFinite(timestamp) ? Math.min(earliest, timestamp + PEEK_DURATION_MS) : earliest;
+    }, Number.POSITIVE_INFINITY);
+    if (!Number.isFinite(expiresAt)) return undefined;
+    const timeout = setTimeout(() => {
+      const now = Date.now();
+      setPeekMoments(current => current.filter(moment => {
+        if (!moment.createdAt) return true;
+        const timestamp = Date.parse(moment.createdAt);
+        return !Number.isFinite(timestamp) || timestamp + PEEK_DURATION_MS > now;
+      }));
+    }, Math.max(0, expiresAt - Date.now() + 10));
+    return () => clearTimeout(timeout);
+  }, [peekMoments]);
+
   const uploadPending = useCallback(async (item: PendingMoment) => {
     if (!userId || !momentsAllowed || uploadLocksRef.current.has(item.id)) return;
+    if (item.createdBy && item.createdBy !== viewerId) {
+      const error = 'Sign in with the account that created this pending moment before uploading it.';
+      updatePending(item.id, {status: 'failed', error});
+      try {
+        await storePendingMoment(userId, {...item, status: 'failed', error});
+      } catch (storageError) {
+        setError(`Could not save the pending moment owner: ${err(storageError)}`);
+      }
+      return;
+    }
     const generation = generationRef.current;
     uploadLocksRef.current.add(item.id);
     updatePending(item.id, {status: 'uploading', progress: 0, error: undefined});
@@ -435,13 +498,13 @@ export default function MomentsTab({
         fileSize: item.fileSize,
         caption: item.caption,
         capturedAt: item.capturedAt,
-        fromCamera: item.fromCamera === true,
       });
       if (generation !== generationRef.current) return;
       const uploaded = recordToGallery(verified.moment, verified.viewUrl);
       offsetRef.current += 1;
       setMoments(current => [uploaded, ...current.filter(moment => moment.id !== uploaded.id)]
         .sort((a, b) => Date.parse(b.capturedAt) - Date.parse(a.capturedAt)));
+      onMomentPosted();
       try {
         await removePendingMoment(userId, item);
       } catch (cleanupError) {
@@ -466,7 +529,7 @@ export default function MomentsTab({
     } finally {
       uploadLocksRef.current.delete(item.id);
     }
-  }, [momentsAllowed, updatePending, userId]);
+  }, [momentsAllowed, onMomentPosted, updatePending, userId, viewerId]);
 
   const loadPage = useCallback(async (reset = false) => {
     if (!userId || !momentsAllowed) return;
@@ -484,7 +547,7 @@ export default function MomentsTab({
     try {
       const query = supabase
         .from('moments')
-        .select('id,user_id,object_key,caption,file_size,mime_type,is_favorite,captured_at,created_at,updated_at')
+        .select('id,user_id,posted_by,object_key,caption,file_size,mime_type,is_favorite,captured_at,created_at,updated_at')
         .eq('user_id', userId)
         .order('captured_at', {ascending: false})
         .order('created_at', {ascending: false});
@@ -520,6 +583,37 @@ export default function MomentsTab({
   }, [momentsAllowed, userId]);
 
   useEffect(() => {
+    if (!userId || !viewerId || !momentsAllowed) return undefined;
+    const initialLoad = setTimeout(() => void loadPeekMoments(), 0);
+    const channel = supabase.channel(`moments-feed:${userId}:${viewerId}`)
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'moments',
+        filter: `user_id=eq.${userId}`,
+      }, () => { void loadPeekMoments(); })
+      .on('postgres_changes', {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'moment_views',
+        filter: `viewer_id=eq.${viewerId}`,
+      }, () => { void loadPeekMoments(); })
+      .subscribe(status => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          setError('Live Moments updates are unavailable. Refresh to check for new posts.');
+        }
+      });
+    const appState = AppState.addEventListener('change', state => {
+      if (state === 'active') void loadPeekMoments();
+    });
+    return () => {
+      clearTimeout(initialLoad);
+      appState.remove();
+      void supabase.removeChannel(channel);
+    };
+  }, [loadPeekMoments, momentsAllowed, userId, viewerId]);
+
+  useEffect(() => {
     generationRef.current += 1;
     const generation = generationRef.current;
     requestGenerationRef.current += 1;
@@ -536,10 +630,11 @@ export default function MomentsTab({
         if (Platform.OS === 'web') items.forEach(item => item.localUri.startsWith('blob:') && URL.revokeObjectURL(item.localUri));
         return;
       }
-      restoredUris = items.map(item => item.localUri).filter(uri => uri.startsWith('blob:'));
-      setPending(items);
-      pendingRef.current = items;
-      items.filter(item => item.status !== 'uploading').forEach(item => void uploadPending(item));
+      const attributedItems = items.map(item => ({...item, createdBy: item.createdBy ?? viewerId}));
+      restoredUris = attributedItems.map(item => item.localUri).filter(uri => uri.startsWith('blob:'));
+      setPending(attributedItems);
+      pendingRef.current = attributedItems;
+      attributedItems.filter(item => item.status !== 'uploading').forEach(item => void uploadPending(item));
     }).catch(loadError => {
       if (generation === generationRef.current) setError(`Could not restore queued uploads: ${err(loadError)}`);
     });
@@ -547,17 +642,20 @@ export default function MomentsTab({
       clearTimeout(timeout);
       if (Platform.OS === 'web') restoredUris.forEach(uri => URL.revokeObjectURL(uri));
     };
-  }, [loadPage, momentsAllowed, uploadPending, userId]);
+  }, [loadPage, momentsAllowed, uploadPending, userId, viewerId]);
 
   useEffect(() => {
     if (galleryVisible && userId && momentsAllowed) {
       offsetRef.current = 0;
       hasMoreRef.current = true;
-      const timeout = setTimeout(() => void loadPage(true), 0);
+      const timeout = setTimeout(() => {
+        void loadPage(true);
+        void loadPeekMoments();
+      }, 0);
       return () => clearTimeout(timeout);
     }
     return undefined;
-  }, [galleryVisible, loadPage, momentsAllowed, userId]);
+  }, [galleryVisible, loadPage, loadPeekMoments, momentsAllowed, userId]);
 
   const retryQueued = useCallback(() => {
     pendingRef.current
@@ -598,12 +696,8 @@ export default function MomentsTab({
   }, [moments, pending]);
 
   const visibleGallery = gallery;
-  const recentMoments = useMemo(
-    () => visibleGallery.filter(item => now - Date.parse(item.capturedAt) < 12 * 60 * 60 * 1000),
-    [now, visibleGallery],
-  );
-  const showingRecentStack = viewerScope === 'recent';
-  const viewerItems = showingRecentStack ? recentMoments : visibleGallery;
+  const showingPeek = viewerScope === 'peek';
+  const viewerItems = showingPeek ? peekSessionMoments : visibleGallery;
   const viewerColor = '#FFFFFF';
   const stackSize = Math.min(windowWidth * 0.78, windowHeight * 0.66, 460);
 
@@ -624,11 +718,30 @@ export default function MomentsTab({
 
   const currentPage = Math.max(0, Math.min(viewerIndex ?? 0, viewerItems.length - 1));
   const viewerItem = viewerIndex === null ? null : viewerItems[currentPage];
+  const markMomentViewed = useCallback(async (item: GalleryMoment) => {
+    if (!viewerId || item.status !== 'uploaded' || item.postedBy === viewerId
+      || viewedMomentIdsRef.current.has(item.id)) return;
+    viewedMomentIdsRef.current.add(item.id);
+    setPeekMoments(current => current.filter(moment => moment.id !== item.id));
+    try {
+      const {error: viewError} = await supabase.rpc('mark_moment_viewed', {p_moment_id: item.id});
+      if (viewError) throw viewError;
+    } catch (viewError) {
+      viewedMomentIdsRef.current.delete(item.id);
+      setError(`Could not save that you viewed the moment: ${err(viewError)}`);
+      void loadPeekMoments();
+    }
+  }, [loadPeekMoments, viewerId]);
+  useEffect(() => {
+    if (!viewerItem) return undefined;
+    const timer = setTimeout(() => void markMomentViewed(viewerItem), 0);
+    return () => clearTimeout(timer);
+  }, [markMomentViewed, viewerItem]);
   useEffect(() => () => { pendingAdvanceFrom.current = null; }, [viewerItem?.id, viewerScope]);
   const hasPendingUpload = viewerItem != null && viewerItem.status !== 'uploaded';
 
-  const savePhotoImmediately = useCallback(async (uri: string, width: number, height: number, fromCamera: boolean) => {
-    if (!userId) throw new Error('Sign in to save a moment.');
+  const savePhotoImmediately = useCallback(async (uri: string, width: number, height: number) => {
+    if (!userId || !viewerId) throw new Error('Sign in to save a moment.');
     let compressedUri = '';
     let queuedItem: PendingMoment | null = null;
     try {
@@ -642,13 +755,13 @@ export default function MomentsTab({
       const persistent = await persistMomentImage(userId, id, compressed.uri);
       const newItem: PendingMoment = {
         id,
+        createdBy: viewerId,
         storageRef: persistent.storageRef,
         localUri: persistent.localUri,
         caption: '',
         mimeType: 'image/jpeg',
         fileSize: persistent.fileSize,
         capturedAt: new Date().toISOString(),
-        fromCamera,
         status: 'queued',
         progress: 0,
       };
@@ -686,22 +799,7 @@ export default function MomentsTab({
       }
     }
     if (queuedItem) void uploadPending(queuedItem);
-  }, [uploadPending, userId]);
-
-  const choosePhoto = useCallback(async () => {
-    setCapturing(true);
-    setError('');
-    try {
-      const result = await ImagePicker.launchImageLibraryAsync({mediaTypes: ['images'], quality: 1, allowsEditing: false});
-      const asset = result.canceled ? null : result.assets?.[0];
-      if (!asset) return;
-      await savePhotoImmediately(asset.uri, asset.width, asset.height, false);
-    } catch (photoError) {
-      setError(err(photoError));
-    } finally {
-      setCapturing(false);
-    }
-  }, [savePhotoImmediately]);
+  }, [uploadPending, userId, viewerId]);
 
   const openCamera = useCallback(async () => {
     if (cameraVisible) return;
@@ -713,7 +811,7 @@ export default function MomentsTab({
     try {
       const permission = cameraPermission?.granted ? cameraPermission : await requestCameraPermission();
       if (!permission.granted) {
-        setCameraError('Allow camera access in device settings, or choose a photo from your gallery.');
+        setCameraError('Allow camera access in device settings to take an instant photo.');
       }
     } catch (permissionError) {
       setCameraError(err(permissionError));
@@ -744,12 +842,10 @@ export default function MomentsTab({
     setError('');
     let capturedUri = '';
     try {
-      const photo = await cameraRef.current.takePictureAsync({quality: 1});
+      const photo = await cameraRef.current.takePictureAsync({quality: 1, shutterSound: false});
       if (!photo?.uri) throw new Error('The camera did not return a photo.');
       capturedUri = photo.uri;
-      setCameraVisible(false);
-      setCameraReady(false);
-      await savePhotoImmediately(photo.uri, photo.width, photo.height, true);
+      await savePhotoImmediately(photo.uri, photo.width, photo.height);
     } catch (photoError) {
       setError(err(photoError));
     } finally {
@@ -765,12 +861,6 @@ export default function MomentsTab({
     }
   };
 
-  const chooseFromCamera = () => {
-    setCameraVisible(false);
-    setCameraReady(false);
-    setTimeout(() => void choosePhoto(), 300);
-  };
-
   const refreshViewUrl = useCallback(async (item: GalleryMoment) => {
     if (!item.objectKey || urlRefreshLocksRef.current.has(item.id)) return;
     urlRefreshLocksRef.current.add(item.id);
@@ -778,7 +868,12 @@ export default function MomentsTab({
       const result = await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {ownerId: userId, objectKeys: [item.objectKey]});
       const viewUrl = result.urls[item.objectKey]?.url;
       if (!viewUrl) throw new Error('The server did not return a view URL.');
-      setMoments(current => current.map(moment => moment.id === item.id ? {...moment, viewUrl} : moment));
+      const updateViewUrl = (current: GalleryMoment[]) => current.map(moment =>
+        moment.id === item.id ? {...moment, viewUrl} : moment,
+      );
+      setMoments(updateViewUrl);
+      setPeekMoments(updateViewUrl);
+      setPeekSessionMoments(updateViewUrl);
     } catch (refreshError) {
       setError(`Could not refresh the photo link: ${err(refreshError)}`);
     } finally {
@@ -908,15 +1003,27 @@ export default function MomentsTab({
     <>
       <Pressable
         accessibilityRole="button"
-        accessibilityLabel="View recent moments"
+        accessibilityLabel={peekMoments.length
+          ? `View ${peekMoments.length} new shared moments`
+          : 'Open camera to create a moment'}
         onPress={() => {
-          setViewerScope('recent');
+          if (peekMoments.length === 0) {
+            void openCamera();
+            return;
+          }
+          setPeekSessionMoments(peekMoments);
+          setViewerScope('peek');
           setViewerIndex(0);
         }}
         style={styles.peekWrap}
       >
-        <MomentStack front={recentMoments[0]} back={recentMoments[1]} userId={userId}
+        <MomentStack front={peekMoments[0]} back={peekMoments[1]} userId={userId}
           capturing={capturing} refreshViewUrl={refreshViewUrl} />
+        {peekMoments.length > 0 ? (
+          <View style={[styles.peekCount, {backgroundColor: t.accent}]}>
+            <Text style={styles.peekCountText}>{peekMoments.length > 99 ? '99+' : peekMoments.length}</Text>
+          </View>
+        ) : null}
       </Pressable>
 
       <Modal visible={galleryVisible} animationType="slide" onRequestClose={onCloseGallery}>
@@ -927,8 +1034,8 @@ export default function MomentsTab({
                 <Ionicons name="close" size={24} color={t.text} />
               </Pressable>
               <View style={{flex: 1}}>
-                <Text style={[styles.subheading, {color: t.text}]}>My Moments</Text>
-                <Text style={[styles.helperText, {color: t.muted}]}>Stored privately after 12 hours</Text>
+                <Text style={[styles.subheading, {color: t.text}]}>Moments</Text>
+                <Text style={[styles.helperText, {color: t.muted}]}>Shared workspace memories · all past moments stay in the list</Text>
               </View>
               <View style={styles.actionButtons}>
                 {pending.length > 0 ? (
@@ -937,15 +1044,6 @@ export default function MomentsTab({
                     <Text style={{color: t.accent, fontWeight: '700'}}>Retry ({pending.length})</Text>
                   </Pressable>
                 ) : null}
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel="Choose photo from gallery"
-                  disabled={capturing}
-                  onPress={() => void choosePhoto()}
-                  style={[styles.iconAction, {backgroundColor: t.card, borderColor: t.line}]}
-                >
-                  <Ionicons name="images-outline" size={20} color={t.accent} />
-                </Pressable>
                 <Pressable
                   accessibilityRole="button"
                   accessibilityLabel="Open instant camera"
@@ -1033,8 +1131,17 @@ export default function MomentsTab({
                 <Ionicons name="close" size={25} color="#FFFFFF" />
               </Pressable>
               <Text style={styles.cameraTitle}>New Instant</Text>
-              <Pressable accessibilityLabel="Choose a photo from gallery" onPress={chooseFromCamera} hitSlop={10}>
-                <Ionicons name="images-outline" size={23} color="#FFFFFF" />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Open moments list"
+                onPress={() => {
+                  setCameraVisible(false);
+                  setCameraReady(false);
+                  onOpenGallery();
+                }}
+                hitSlop={10}
+              >
+                <Ionicons name="albums-outline" size={23} color="#FFFFFF" />
               </Pressable>
             </View>
 
@@ -1077,11 +1184,9 @@ export default function MomentsTab({
                 accessibilityLabel="Take photo"
                 disabled={!canTakePhoto}
                 onPress={() => void takeCameraPhoto()}
-                style={[styles.shutterOuter, !canTakePhoto && {opacity: 0.55}]}
+                style={[styles.shutterButton, !canTakePhoto && {opacity: 0.55}]}
               >
-                <View style={styles.shutterMiddle}>
-                  {takingPhoto ? <ActivityIndicator color="#FFFFFF" /> : <View style={styles.shutterInner} />}
-                </View>
+                {takingPhoto ? <ActivityIndicator color="#FFFFFF" /> : <Ionicons name="camera" size={30} color="#FFFFFF" />}
               </Pressable>
               <Pressable
                 accessibilityRole="button"
@@ -1100,13 +1205,13 @@ export default function MomentsTab({
             </View>
           </SafeAreaView>
         ) : (
-          <SafeAreaView edges={showingRecentStack ? ['top', 'bottom'] : []} style={styles.viewerScreen}>
+          <SafeAreaView edges={showingPeek ? ['top', 'bottom'] : []} style={styles.viewerScreen}>
             <View style={styles.viewerContent}>
-              {showingRecentStack ? viewerIndex !== null && (
-                <MomentDeck key={recentMoments.map(item => item.id).join('-')} items={recentMoments}
+              {showingPeek ? viewerIndex !== null && (
+                <MomentDeck key={peekSessionMoments.map(item => item.id).join('-')} items={peekSessionMoments}
                   index={currentPage} size={stackSize} userId={userId} refreshViewUrl={refreshViewUrl}
                   onSelect={index => {
-                    if (recentMoments.length && index === recentMoments.length) void openCamera();
+                    if (peekSessionMoments.length && index === peekSessionMoments.length) void openCamera();
                     else setViewerIndex(current => current === null ? null : index);
                   }} />
               ) : <FlatList
@@ -1155,23 +1260,31 @@ export default function MomentsTab({
                   </Pressable>
                 )}
               />}
-              <View style={[styles.viewerHeader, showingRecentStack && styles.stackToolbar]}>
+              <View style={[styles.viewerHeader, showingPeek && styles.stackToolbar]}>
                 <Pressable accessibilityLabel="Close photo viewer" onPress={() => setViewerIndex(null)} hitSlop={12}>
                   <Ionicons name="close" size={27} color={viewerColor} />
                 </Pressable>
-                {!showingRecentStack && viewerItem ? (
-                  <Text style={styles.viewerDate}>
-                    {dateLabel(viewerItem.capturedAt)} · {timeLabel(viewerItem.capturedAt)}
-                  </Text>
-                ) : null}
-                {viewerItem ? (
+                {viewerItem ? <Text style={styles.viewerDate}>
+                  {dateLabel(viewerItem.capturedAt)} · {timeLabel(viewerItem.capturedAt)}
+                </Text> : <View style={{width: 24}} />}
+                {viewerItem && (hasPendingUpload || viewerItem.postedBy === viewerId || userId === viewerId) ? (
                   <Pressable accessibilityLabel="Delete moment" onPress={() => setDeleteTarget(viewerItem)} hitSlop={10}>
                     <Ionicons name="trash-outline" size={24} color={viewerColor} />
                   </Pressable>
                 ) : <View style={{width: 24}} />}
               </View>
-              {showingRecentStack || hasPendingUpload ? (
-                <View style={[styles.viewerFooter, showingRecentStack && styles.stackToolbar]}>
+              {showingPeek || hasPendingUpload || viewerItem?.status === 'uploaded' ? (
+                <View style={[styles.viewerFooter, showingPeek && styles.stackToolbar]}>
+                  {viewerItem?.status === 'uploaded' && viewerId && userId ? (
+                    <MomentSocial
+                      key={viewerItem.id}
+                      momentId={viewerItem.id}
+                      viewerId={viewerId}
+                      ownerId={userId}
+                      postedBy={viewerItem.postedBy ?? null}
+                      caption={viewerItem.caption}
+                    />
+                  ) : null}
                   <View style={hasPendingUpload ? styles.pendingViewerActions : styles.viewerActions}>
                     {hasPendingUpload ? (
                       <Text style={[styles.viewerStatus, {color: viewerColor}]}>
@@ -1184,7 +1297,7 @@ export default function MomentsTab({
                         if (item) void uploadPending(item);
                       }}><Text style={[styles.saveButtonText, {color: t.accent}]}>Retry</Text></Pressable>
                     ) : null}
-                    {showingRecentStack ? (
+                    {showingPeek ? (
                       <Pressable
                         accessibilityLabel="Take an instant photo"
                         disabled={capturing}
@@ -1224,12 +1337,14 @@ const styles = StyleSheet.create({
   peekWrap: {
     position: 'absolute',
     right: -18,
-    bottom: 92,
+    bottom: MOMENTS_PEEK_BOTTOM,
     width: 86,
     height: 92,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  peekCount: {position: 'absolute', right: -3, top: -1, minWidth: 22, height: 22, paddingHorizontal: 5, borderRadius: 11, alignItems: 'center', justifyContent: 'center', zIndex: 5},
+  peekCountText: {color: '#FFFFFF', fontSize: 10, fontWeight: '800'},
   peekCard: {
     position: 'absolute',
     width: 122,
@@ -1295,9 +1410,7 @@ const styles = StyleSheet.create({
   cameraErrorDetail: {color: '#B9B3C4', fontSize: 12, textAlign: 'center'},
   cameraControls: {width: 250, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 16, marginBottom: 22},
   cameraSideControl: {position: 'absolute', right: 0, width: 48, height: 48, borderRadius: 24, backgroundColor: '#1A191E', alignItems: 'center', justifyContent: 'center'},
-  shutterOuter: {width: 92, height: 92, borderRadius: 46, borderWidth: 5, borderTopColor: '#C084FC', borderLeftColor: '#A855F7', borderRightColor: '#9333EA', borderBottomColor: '#7E22CE', alignItems: 'center', justifyContent: 'center'},
-  shutterMiddle: {width: 78, height: 78, borderRadius: 39, backgroundColor: '#6B21A8', alignItems: 'center', justifyContent: 'center'},
-  shutterInner: {width: 58, height: 58, borderRadius: 29, backgroundColor: '#FFFFFF'},
+  shutterButton: {width: 76, height: 76, borderRadius: 38, backgroundColor: '#A855F7', alignItems: 'center', justifyContent: 'center'},
   saveButtonText: {color: '#C084FC', fontWeight: '800', fontSize: 15},
   viewerScreen: {flex: 1, backgroundColor: '#050407'},
   viewerContent: {flex: 1},
@@ -1308,7 +1421,7 @@ const styles = StyleSheet.create({
   viewerDate: {color: '#FFFFFF', fontSize: 12, fontWeight: '600'},
   viewerPhotoFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 36, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#111013'},
   viewerPhoto: {width: '100%', height: '100%'},
-  viewerFooter: {position: 'absolute', bottom: 0, left: 0, right: 0, paddingHorizontal: 20, paddingTop: 26, paddingBottom: 26, backgroundColor: '#00000072', gap: 12},
+  viewerFooter: {position: 'absolute', bottom: 0, left: 0, right: 0, maxHeight: 320, paddingHorizontal: 20, paddingTop: 18, paddingBottom: 20, backgroundColor: '#000000B8', gap: 12},
   viewerCaption: {color: '#FFFFFF', fontSize: 15, lineHeight: 21},
   viewerActions: {flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', minHeight: 42},
   pendingViewerActions: {flexDirection: 'row', alignItems: 'center', gap: 18},

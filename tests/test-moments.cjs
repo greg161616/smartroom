@@ -12,7 +12,44 @@ try {
 
 const userId = '123e4567-e89b-42d3-a456-426614174000';
 const momentId = '123e4567-e89b-42d3-a456-426614174001';
+const memberId = '123e4567-e89b-42d3-a456-426614174002';
+const strangerId = '123e4567-e89b-42d3-a456-426614174003';
 const objectKey = `moments/${userId}/${momentId}.jpg`;
+const sharedFeedMigration = fs.readFileSync(path.join(__dirname, '../supabase/028.sql'), 'utf8');
+const momentNotificationsMigration = fs.readFileSync(path.join(__dirname, '../supabase/029.sql'), 'utf8');
+const momentsTab = fs.readFileSync(path.join(__dirname, '../mobile/src/components/MomentsTab.tsx'), 'utf8');
+const notesPage = fs.readFileSync(path.join(__dirname, '../mobile/src/app/(tabs)/notes.tsx'), 'utf8');
+
+assert.match(sharedFeedMigration, /add column posted_by uuid/i);
+assert.match(sharedFeedMigration, /create table public\.moment_views/i);
+assert.match(sharedFeedMigration, /create table public\.moment_reactions/i);
+assert.match(sharedFeedMigration, /create table public\.moment_comments/i);
+assert.match(sharedFeedMigration, /create or replace function public\.list_unseen_moments/i);
+assert.match(sharedFeedMigration, /create or replace function public\.mark_moment_viewed/i);
+assert.match(sharedFeedMigration, /posted_by is distinct from auth\.uid\(\)/i);
+assert.match(momentNotificationsMigration, /'moment_shared',\s*new\.id/i);
+assert.match(momentNotificationsMigration, /member_id is distinct from new\.posted_by/i);
+assert.match(momentNotificationsMigration, /module_key = 'moments'\s+and module_access\.enabled/i);
+assert.match(momentNotificationsMigration, /shared_notifications_enabled/i);
+assert.match(momentNotificationsMigration, /moment-shared:/i);
+assert.match(momentNotificationsMigration, /on conflict \(owner_id, dedupe_key\)[\s\S]*do nothing/i);
+assert.match(momentNotificationsMigration, /created_at > now\(\) - interval '24 hours'/i);
+assert.match(momentNotificationsMigration, /when 'moment_shared' then 'moments'/i);
+assert.match(momentNotificationsMigration, /coalesce\(nullif\(trim\(p\.display_name\), ''\), 'Someone'\) \|\| ' shared a moment'/i);
+assert.match(momentsTab, /PEEK_DURATION_MS = 24 \* 60 \* 60 \* 1000/);
+assert.match(momentsTab, /timestamp \+ PEEK_DURATION_MS > now/);
+assert.match(momentsTab, /if \(peekMoments\.length === 0\)\s*\{\s*void openCamera\(\)/);
+assert.match(momentsTab, /setPeekMoments\(updateViewUrl\)/);
+assert.match(momentsTab, /setPeekSessionMoments\(updateViewUrl\)/);
+assert.match(momentsTab, /takePictureAsync\(\{quality: 1, shutterSound: false\}\)/);
+assert.match(momentsTab, /accessibilityLabel="Open moments list"/);
+assert.doesNotMatch(momentsTab, /ImagePicker|Choose a photo from gallery/);
+const cameraCapture = momentsTab.match(/const takeCameraPhoto = async \(\) => \{[\s\S]*?\n  \};/)?.[0];
+assert.ok(cameraCapture, 'instant capture handler exists');
+assert.doesNotMatch(cameraCapture, /setCameraVisible\(false\)/, 'capturing a moment keeps the camera open');
+assert.match(notesPage, /if \(visibleMomentPreviews\.length === 0\)\s*\{\s*setCameraTrigger/);
+assert.match(notesPage, /onError=\{\(\) => onImageError\(item\)\}/);
+assert.match(notesPage, /refreshMomentPreviewUrl/);
 
 globalThis.Deno = {
   env: {
@@ -56,7 +93,7 @@ class AuthError extends Error {
   }
 }
 
-function makeAuth(supabaseAsUser) {
+function makeAuth(supabaseAsUser, authenticatedUserId = userId) {
   return {
     AuthError,
     MAX_MOMENT_BYTES: 2 * 1024 * 1024,
@@ -70,7 +107,7 @@ function makeAuth(supabaseAsUser) {
       {status: error instanceof AuthError ? error.status : fallbackStatus},
     ),
     readJsonObject: request => request.json(),
-    requireAuthenticatedUser: async () => ({userId, token: 'user-token'}),
+    requireAuthenticatedUser: async () => ({userId: authenticatedUserId, token: 'user-token'}),
     supabaseAsUser,
     withCors: response => {
       const headers = new Headers(response.headers);
@@ -107,6 +144,7 @@ async function run() {
     bytes: new Uint8Array([0xff, 0xd8, 0xff, 0]),
   };
   const database = async (_token, pathValue, init = {}) => {
+    if (pathValue === 'rpc/has_household_module_access') return Response.json(true);
     if (init.method === 'POST') {
       inserted += 1;
       const row = {...JSON.parse(init.body), created_at: new Date().toISOString(), updated_at: new Date().toISOString()};
@@ -123,12 +161,6 @@ async function run() {
     return Response.json(storedRows);
   };
   const authModule = makeAuth(database);
-  const captureCalls = [];
-  let queueAvailable = true;
-  authModule.queueMomentCapturePush = async (owner, id) => {
-    captureCalls.push([owner, id]);
-    if (!queueAvailable) throw new AuthError('Moment saved. Retry to queue its capture notification.', 503);
-  };
   const r2Module = {
     bytesMatchImageMimeType: signatureModule.bytesMatchImageMimeType,
     copyR2Object: async () => {},
@@ -143,6 +175,7 @@ async function run() {
   });
 
   const validPayload = {
+    ownerId: userId,
     momentId,
     objectKey,
     uploadKey: `moment-uploads/${userId}/${momentId}.jpg`,
@@ -156,14 +189,14 @@ async function run() {
   assert.equal(success.headers.get('access-control-allow-origin'), '*');
   assert.equal((await success.json()).moment.object_key, objectKey);
   assert.equal(inserted, 1);
+  assert.equal(storedRows[0].posted_by, userId, 'the authenticated posting account is recorded as author');
   assert.equal(deletedObjects, 1, 'staging uploads are removed after finalization');
-  assert.deepEqual(captureCalls, [], 'legacy and gallery uploads do not generate capture alerts');
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../supabase/functions/moments-api/index.ts'), 'utf8'), /queueMomentCapturePush/);
 
   finalExists = true;
   const duplicate = await api.handleRequest(makeRequest('verify', {...validPayload, fromCamera: false}));
   assert.equal(duplicate.status, 200, 'a retried verification is idempotent');
   assert.equal(inserted, 1);
-  assert.deepEqual(captureCalls, [], 'gallery retries do not generate capture alerts');
   storedRows = [];
   finalExists = false;
 
@@ -171,7 +204,6 @@ async function run() {
   assert.equal(mismatchedSize.status, 400);
   assert.equal(inserted, 1);
   assert.equal(deletedObjects, 3, 'invalid uploaded objects are removed');
-  assert.equal(captureCalls.length, 0, 'a failed camera verification sends no notification');
 
   inspectResult = {...inspectResult, bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47])};
   const wrongSignature = await api.handleRequest(makeRequest('verify', validPayload));
@@ -187,14 +219,11 @@ async function run() {
   assert.equal(deletedObjects, 4, 'invalid ownership/key pairs do not delete objects');
 
   const cameraPayload = {...validPayload, fromCamera: true};
-  queueAvailable = false;
-  const unavailable = await api.handleRequest(makeRequest('verify', cameraPayload));
-  assert.equal(unavailable.status, 503);
-  assert.deepEqual(captureCalls, [[userId, momentId]]);
-  assert.equal(storedRows.length, 1, 'the verified photo survives a push queue failure');
+  const cameraVerified = await api.handleRequest(makeRequest('verify', cameraPayload));
+  assert.equal(cameraVerified.status, 200);
+  assert.equal(storedRows.length, 1, 'camera uploads are saved without notifying the poster');
   assert.equal(inserted, 2);
 
-  queueAvailable = true;
   finalExists = true;
   const retryUrl = await api.handleRequest(makeRequest('upload-url', cameraPayload));
   assert.equal(retryUrl.status, 200);
@@ -202,11 +231,35 @@ async function run() {
   const recovered = await api.handleRequest(makeRequest('verify', cameraPayload));
   assert.equal(recovered.status, 200);
   assert.equal(inserted, 2, 'camera recovery reuses the saved moment');
-  assert.deepEqual(captureCalls, [[userId, momentId], [userId, momentId]]);
+
+  let deleteStorageCalls = 0;
+  const peerMoment = {id: momentId, user_id: userId, posted_by: memberId, object_key: objectKey, mime_type: 'image/jpeg'};
+  const deleteApiFor = actorId => loadTypeScript('../supabase/functions/moments-api/index.ts', {
+    '../_shared/momentAuth.ts': makeAuth(async (_token, pathValue, init = {}) => {
+      if (pathValue === 'rpc/has_household_module_access') return Response.json(true);
+      if (init.method === 'DELETE') return new Response(null, {status: 204});
+      return Response.json([peerMoment]);
+    }, actorId),
+    '../_shared/momentR2.ts': {
+      ...r2Module,
+      deleteR2Object: async () => { deleteStorageCalls += 1; },
+    },
+  });
+  const unauthorizedDelete = await deleteApiFor(strangerId).handleRequest(
+    makeRequest('delete', {ownerId: userId, momentId}, 'DELETE'),
+  );
+  assert.equal(unauthorizedDelete.status, 403, await unauthorizedDelete.clone().text());
+  assert.equal(deleteStorageCalls, 0, 'unauthorized deletion must not remove the photo from R2');
+  const authorDelete = await deleteApiFor(memberId).handleRequest(
+    makeRequest('delete', {ownerId: userId, momentId}, 'DELETE'),
+  );
+  assert.equal(authorDelete.status, 200, 'the moment author can delete their own post');
+  assert.equal(deleteStorageCalls, 2);
 
   let signedUrlCount = 0;
   const viewApi = loadTypeScript('../supabase/functions/moments-api/index.ts', {
-    '../_shared/momentAuth.ts': makeAuth(async () => Response.json([])),
+    '../_shared/momentAuth.ts': makeAuth(async (_token, pathValue) =>
+      pathValue === 'rpc/has_household_module_access' ? Response.json(true) : Response.json([])),
     '../_shared/momentR2.ts': {
       ...r2Module,
       createPresignedUrl: async () => {
@@ -218,6 +271,17 @@ async function run() {
   const missingMoment = await viewApi.handleRequest(makeRequest('view-urls', {objectKeys: [objectKey]}));
   assert.equal(missingMoment.status, 404);
   assert.equal(signedUrlCount, 0, 'signed URLs are not issued for missing metadata');
+
+  const deniedApi = loadTypeScript('../supabase/functions/moments-api/index.ts', {
+    '../_shared/momentAuth.ts': makeAuth(async (_token, pathValue) =>
+      pathValue === 'rpc/has_household_module_access' ? Response.json(false) : Response.json([])),
+    '../_shared/momentR2.ts': r2Module,
+  });
+  const denied = await deniedApi.handleRequest(makeRequest('upload-url', {
+    ...validPayload,
+    ownerId: '123e4567-e89b-42d3-a456-426614174099',
+  }));
+  assert.equal(denied.status, 403, 'Moment uploads require explicit module access to the requested workspace');
 
   const wrongMethod = await api.handleRequest(makeRequest('upload-url', undefined, 'GET'));
   assert.equal(wrongMethod.status, 405);

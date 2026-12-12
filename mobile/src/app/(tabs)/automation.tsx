@@ -1,4 +1,4 @@
-import React, {useCallback, useEffect, useMemo, useState} from 'react';
+import React, {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -67,15 +67,10 @@ type NotificationPreferences = {
   salary_reminder_time: string;
 };
 type UpcomingReminder = {id: string; title: string; time: number; source: string};
+const NOTIFICATION_PREVIEW_COUNT = 10;
 
 const PURPLE = '#A855F7';
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-type RecentWorkout = {
-  id: string;
-  routine_name: string;
-  started_at: string;
-  duration_seconds: number;
-};
 const DEFAULT_PREFERENCES: NotificationPreferences = {
   browser_notifications: false,
   sound_enabled: false,
@@ -220,15 +215,19 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const [failedDeliveryCount, setFailedDeliveryCount] = useState(0);
   const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);
   const [upcoming, setUpcoming] = useState<UpcomingReminder[]>([]);
-  const [recentWorkouts, setRecentWorkouts] = useState<RecentWorkout[]>([]);
   const [sourceCounts, setSourceCounts] = useState({calendar: 0, workout: 0});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [deletingNotifications, setDeletingNotifications] = useState(false);
+  const [loadingAllNotifications, setLoadingAllNotifications] = useState(false);
   const [error, setError] = useState('');
   const [editorVisible, setEditorVisible] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'unread' | 'active' | 'completed' | 'failed'>('all');
   const [view, setView] = useState<'feed' | 'upcoming' | 'settings'>('feed');
+  const [showAllNotifications, setShowAllNotifications] = useState(false);
+  const [selectedNotificationIds, setSelectedNotificationIds] = useState<Set<string>>(() => new Set());
+  const longPressHandledRef = useRef(false);
   const [draft, setDraft] = useState({
     title: '',
     body: '',
@@ -242,7 +241,6 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     if (!userId || !accountUserId || !activityAllowed) {
       setAutomations([]);
       setNotifications([]);
-      setRecentWorkouts([]);
       setUpcoming([]);
       setLoading(false);
       return;
@@ -250,7 +248,25 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     setLoading(true);
     setError('');
     try {
-      const [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult, recentWorkoutResult] =
+      if (embedded) {
+        const [notificationResult, deliveryResult] = await Promise.all([
+          supabase.from('notifications').select('*').eq('owner_id', accountUserId).order('created_at', {ascending: false}).limit(150),
+          supabase.from('notification_deliveries')
+            .select('notification_id,error').eq('owner_id', accountUserId).eq('status', 'failed'),
+        ]);
+        if (notificationResult.error) throw notificationResult.error;
+        if (deliveryResult.error) throw deliveryResult.error;
+        const failedDeliveries = (deliveryResult.data ?? []) as {notification_id: string; error: string | null}[];
+        const failedByNotification = new Map(failedDeliveries.map(item => [item.notification_id, item.error]));
+        setNotifications(((notificationResult.data ?? []) as NotificationRow[]).map(item => ({
+          ...item,
+          delivery_error: failedByNotification.get(item.id) ?? null,
+        })));
+        setFailedDeliveryCount(new Set(failedDeliveries.map(item => item.notification_id)).size);
+        return;
+      }
+
+      const [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult] =
         await Promise.all([
           supabase.from('automations').select('*').eq('owner_id', userId).order('next_run_at', {ascending: true}),
           supabase.from('notifications').select('*').eq('owner_id', accountUserId).order('created_at', {ascending: false}).limit(150),
@@ -266,15 +282,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           salaryAllowed ? supabase.from('salary_settings')
             .select('cutoff_frequency,cutoff_anchor')
             .eq('owner_id', userId).maybeSingle() : Promise.resolve(null),
-          workoutsAllowed ? supabase.from('workout_sessions')
-            .select('id,routine_name,started_at,duration_seconds')
-            .eq('owner_id', userId).eq('status', 'completed')
-            .order('started_at', {ascending: false}).limit(5) : Promise.resolve(null),
         ]);
-      for (const result of [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult, recentWorkoutResult]) {
+      for (const result of [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult]) {
         if (result?.error) throw result.error;
       }
-      setRecentWorkouts((recentWorkoutResult?.data ?? []) as RecentWorkout[]);
 
       const automationRows = (automationResult.data ?? []) as AutomationRow[];
       const failedDeliveries = (deliveryResult.data ?? []) as {notification_id: string; error: string | null}[];
@@ -384,7 +395,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     } finally {
       setLoading(false);
     }
-  }, [accountUserId, activityAllowed, calendarAllowed, salaryAllowed, userId, workoutsAllowed]);
+  }, [accountUserId, activityAllowed, calendarAllowed, embedded, salaryAllowed, userId, workoutsAllowed]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
@@ -586,7 +597,110 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     else void loadData();
   };
 
+  const deleteNotifications = async (ids: string[]) => {
+    if (!ids.length) return;
+    if (!accountUserId) {
+      setError('Sign in to delete notifications.');
+      return;
+    }
+    if (deletingNotifications) return;
+    setDeletingNotifications(true);
+    setError('');
+    try {
+      const {error: deleteError} = await supabase.from('notifications').delete()
+        .eq('owner_id', accountUserId).in('id', ids);
+      if (deleteError) throw deleteError;
+      const deletedIds = new Set(ids);
+      setNotifications(current => current.filter(item => !deletedIds.has(item.id)));
+      setSelectedNotificationIds(current => new Set([...current].filter(id => !deletedIds.has(id))));
+    } catch (deleteError) {
+      setError(`Could not delete notification${ids.length === 1 ? '' : 's'}: ${err(deleteError)}`);
+    } finally {
+      setDeletingNotifications(false);
+    }
+  };
+
+  const confirmDeleteNotifications = (ids: string[]) => {
+    if (!ids.length) return;
+    const title = ids.length === 1 ? 'Delete notification?' : `Delete ${ids.length} notifications?`;
+    const message = ids.length === 1
+      ? 'This notification will be permanently deleted.'
+      : 'These notifications will be permanently deleted.';
+    const confirm = () => void deleteNotifications(ids);
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      if (window.confirm(`${title}\n${message}`)) confirm();
+      return;
+    }
+    Alert.alert(title, message, [
+      {text: 'Cancel', style: 'cancel'},
+      {text: 'Delete', style: 'destructive', onPress: confirm},
+    ]);
+  };
+
+  const toggleNotificationSelection = (id: string) => {
+    setSelectedNotificationIds(current => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const beginNotificationSelection = (id: string) => {
+    longPressHandledRef.current = true;
+    setSelectedNotificationIds(current => new Set(current).add(id));
+  };
+
+  const revealAllNotifications = async () => {
+    if (!accountUserId || loadingAllNotifications) return;
+    setLoadingAllNotifications(true);
+    setError('');
+    try {
+      let allNotifications = notifications;
+      let offset = notifications.length;
+      while (true) {
+        const {data, error: pageError} = await supabase.from('notifications')
+          .select('*')
+          .eq('owner_id', accountUserId)
+          .order('created_at', {ascending: false})
+          .range(offset, offset + 149);
+        if (pageError) throw pageError;
+        const page = (data ?? []) as NotificationRow[];
+        if (!page.length) break;
+
+        const {data: deliveryData, error: deliveryError} = await supabase.from('notification_deliveries')
+          .select('notification_id,error')
+          .eq('owner_id', accountUserId)
+          .eq('status', 'failed')
+          .in('notification_id', page.map(item => item.id));
+        if (deliveryError) throw deliveryError;
+        const failedByNotification = new Map(
+          ((deliveryData ?? []) as {notification_id: string; error: string | null}[])
+            .map(item => [item.notification_id, item.error]),
+        );
+        const pageWithDeliveryErrors = page.map(item => ({
+          ...item,
+          delivery_error: failedByNotification.get(item.id) ?? null,
+        }));
+        const merged = new Map([...allNotifications, ...pageWithDeliveryErrors].map(item => [item.id, item]));
+        allNotifications = [...merged.values()];
+        offset += page.length;
+        if (page.length < 150) break;
+      }
+      setNotifications(allNotifications);
+      setShowAllNotifications(true);
+    } catch (loadError) {
+      setError(`Could not load all notifications: ${err(loadError)}`);
+    } finally {
+      setLoadingAllNotifications(false);
+    }
+  };
+
   const openNotification = (notification: NotificationRow) => {
+    if (notification.data.type === 'moment_shared') {
+      router.push({pathname: '/notes', params: {showMoments: '1'}} as never);
+      return;
+    }
     const section = notification.data.section;
     if (section === 'workout') {
       router.push({
@@ -623,6 +737,11 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     if (filter === 'failed') return notification.status === 'failed' || !!notification.delivery_error;
     return true;
   });
+  const notificationsToDisplay = embedded ? notifications : visibleNotifications;
+  const displayedNotifications = embedded && !showAllNotifications
+    ? notificationsToDisplay.slice(0, NOTIFICATION_PREVIEW_COUNT)
+    : notificationsToDisplay;
+  const selectionMode = selectedNotificationIds.size > 0;
 
   const cardStyle = cardSurfaceStyle(t, 16);
   const setTime = (key: 'time_in_reminder_time' | 'time_out_reminder_time' | 'missing_attendance_reminder_time' | 'salary_reminder_time', value: string) => {
@@ -643,9 +762,9 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
           <View style={{gap: 4}}>
             <Text style={{fontSize: 25, fontWeight: '800', color: t.text}}>
-              {embedded ? 'Notifications & Reminders' : 'Automation'}
+              {embedded ? 'Notifications' : 'Automation'}
             </Text>
-            <Text style={{color: t.muted}}>Reminders and notifications · Asia/Manila</Text>
+            {!embedded ? <Text style={{color: t.muted}}>Reminders and notifications · Asia/Manila</Text> : null}
           </View>
           <Ionicons name="notifications" color={t.accent} size={26} />
         </View>
@@ -655,11 +774,11 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
             <Text style={{color: t.bad}}>{error}</Text>
           </View>
         ) : null}
-        {loading && !automations.length && !notifications.length
+        {loading && !embedded && !automations.length && !notifications.length
           ? <ActivityIndicator color={t.accent} />
           : null}
 
-        <View style={{flexDirection: 'row', gap: 8}}>
+        {!embedded ? <View style={{flexDirection: 'row', gap: 8}}>
           {([
             ['feed', `Feed${counts.unread ? ` (${counts.unread})` : ''}`],
             ['upcoming', `Upcoming (${counts.upcoming})`],
@@ -690,9 +809,9 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
               </Pressable>
             );
           })}
-        </View>
+        </View> : null}
 
-        {view === 'upcoming' ? (
+        {!embedded && view === 'upcoming' ? (
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
             <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Upcoming reminders</Text>
@@ -780,7 +899,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         </View>
         ) : null}
 
-        {view === 'settings' ? (
+        {!embedded && view === 'settings' ? (
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Notification settings</Text>
           <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12}}>
@@ -819,28 +938,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         </View>
         ) : null}
 
-        {view === 'feed' ? (
-        <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
-          <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
-            <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Recent workouts</Text>
-            <ActionButton label="Open" secondary onPress={() => router.push({pathname: '/calendar', params: {section: 'workout'}})} />
-          </View>
-          {recentWorkouts.length ? recentWorkouts.map(item => (
-            <View key={item.id} style={{flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6, borderBottomWidth: 0.5, borderColor: t.line}}>
-              <Ionicons name="barbell-outline" color={t.accent} size={18} />
-              <View style={{flex: 1}}>
-                <Text style={{color: t.text, fontWeight: '600'}}>{item.routine_name}</Text>
-                <Text style={{color: t.muted, fontSize: 12}}>{formattedTime(Date.parse(item.started_at))}</Text>
-              </View>
-              <Text style={{color: t.accent, fontWeight: '700', fontSize: 12}}>{Math.max(1, Math.round(item.duration_seconds / 60))} min</Text>
-            </View>
-          )) : (
-            <Text style={{color: t.muted}}>No completed workout sessions yet.</Text>
-          )}
-        </View>
-        ) : null}
-
-        {view === 'settings' ? (
+        {!embedded && view === 'settings' ? (
         <>
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Attendance reminders</Text>
@@ -891,18 +989,97 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         {view === 'feed' ? (
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
-            <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Notification history</Text>
-            <Text style={{color: t.accent, fontWeight: '700'}}>{counts.unread} unread</Text>
+          <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>
+            {selectionMode ? `${selectedNotificationIds.size} selected` : embedded ? 'Inbox' : 'Notification history'}
+          </Text>
+            {selectionMode ? (
+              <View style={{flexDirection: 'row', alignItems: 'center', gap: 8}}>
+                <ActionButton
+                label={deletingNotifications ? 'Deleting…' : 'Delete'}
+                  secondary
+                  disabled={deletingNotifications}
+                  onPress={() => confirmDeleteNotifications([...selectedNotificationIds])}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Cancel notification selection"
+                  onPress={() => setSelectedNotificationIds(new Set())}
+                  hitSlop={8}
+                >
+                  <Ionicons name="close-circle" size={23} color={t.muted} />
+                </Pressable>
+              </View>
+            ) : (
+              <Text style={{color: t.accent, fontWeight: '700'}}>{counts.unread} unread</Text>
+            )}
           </View>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap: 7}}>
+          {!embedded ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap: 7}}>
             {(['all', 'unread', 'active', 'completed', 'failed'] as const).map(value => (
               <Pressable key={value} onPress={() => setFilter(value)} style={{paddingHorizontal: 11, paddingVertical: 8, borderRadius: 9, backgroundColor: filter === value ? withAlpha(t.accent, 0.16) : t.soft}}>
                 <Text style={{color: filter === value ? t.accent : t.muted, fontWeight: '600'}}>{value}</Text>
               </Pressable>
             ))}
-          </ScrollView>
-          {!visibleNotifications.length ? <Text style={{color: t.muted}}>No notifications in this view.</Text> : null}
-          {visibleNotifications.map(notification => (
+          </ScrollView> : null}
+          {loading && !notifications.length ? <ActivityIndicator color={t.accent} /> : null}
+          {!notificationsToDisplay.length && !loading ? <Text style={{color: t.muted}}>No notifications yet.</Text> : null}
+          {displayedNotifications.map(notification => embedded ? (
+            <View key={notification.id} style={{padding: 11, backgroundColor: t.soft, borderRadius: 12}}>
+              <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
+                <Pressable
+                  accessibilityRole={selectionMode ? 'checkbox' : 'button'}
+                  accessibilityState={selectionMode ? {checked: selectedNotificationIds.has(notification.id)} : undefined}
+                  accessibilityLabel={selectionMode
+                    ? `${selectedNotificationIds.has(notification.id) ? 'Deselect' : 'Select'} notification: ${notification.title}`
+                    : `Open notification: ${notification.title}`}
+                  onPressIn={() => {longPressHandledRef.current = false;}}
+                  onLongPress={() => beginNotificationSelection(notification.id)}
+                  onPress={() => {
+                    if (longPressHandledRef.current) {
+                      longPressHandledRef.current = false;
+                      return;
+                    }
+                    if (selectionMode) {
+                      toggleNotificationSelection(notification.id);
+                    } else if (notification.data.path) {
+                      openNotification(notification);
+                    }
+                  }}
+                  style={{flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 9}}
+                >
+                  <Ionicons name={notification.read_at ? 'notifications-outline' : 'notifications'}
+                    color={notification.read_at ? t.muted : t.accent} size={19} />
+                  <View style={{flex: 1, gap: 3}}>
+                    <Text style={{color: t.text, fontWeight: notification.read_at ? '500' : '700'}}>{notification.title}</Text>
+                    <Text style={{color: t.muted, fontSize: 13}}>{notification.body}</Text>
+                    <Text style={{color: t.muted, fontSize: 11}}>{formattedTime(Date.parse(notification.created_at))}</Text>
+                  </View>
+                </Pressable>
+                {selectionMode ? (
+                  <Pressable
+                    accessibilityRole="checkbox"
+                    accessibilityState={{checked: selectedNotificationIds.has(notification.id)}}
+                    accessibilityLabel={`${selectedNotificationIds.has(notification.id) ? 'Deselect' : 'Select'} notification`}
+                    onPress={() => toggleNotificationSelection(notification.id)}
+                    hitSlop={8}
+                  >
+                    <Ionicons name={selectedNotificationIds.has(notification.id) ? 'checkbox' : 'square-outline'} size={23} color={selectedNotificationIds.has(notification.id) ? t.accent : t.muted} />
+                  </Pressable>
+                ) : null}
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete notification: ${notification.title}`}
+                  disabled={deletingNotifications}
+                  onPress={() => confirmDeleteNotifications([notification.id])}
+                  hitSlop={8}
+                >
+                  <Ionicons name="trash-outline" size={20} color={deletingNotifications ? t.muted : t.bad} />
+                </Pressable>
+              </View>
+              {notification.delivery_error ? (
+                <Text style={{color: t.bad, fontSize: 11, marginTop: 6}}>Delivery failed: {notification.delivery_error}</Text>
+              ) : null}
+            </View>
+          ) : (
             <View key={notification.id} style={{padding: 11, backgroundColor: t.soft, borderRadius: 12, gap: 8}}>
               <View style={{flexDirection: 'row', alignItems: 'flex-start', gap: 8}}>
                 <Ionicons name={notification.read_at ? 'notifications-outline' : 'notifications'} color={notification.read_at ? t.muted : t.accent} size={18} />
@@ -919,6 +1096,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
               </View>
               <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 7}}>
                 {notification.data.path ? <ActionButton label="Open" secondary onPress={() => openNotification(notification)} /> : null}
+                <ActionButton label="Delete" secondary onPress={() => confirmDeleteNotifications([notification.id])} disabled={deletingNotifications} />
                 {!notification.read_at && notification.status === 'active'
                   ? <ActionButton label="Mark read" secondary onPress={() => void updateNotification(notification, 'read')} />
                   : null}
@@ -932,6 +1110,27 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
               </View>
             </View>
           ))}
+          {embedded && notificationsToDisplay.length > NOTIFICATION_PREVIEW_COUNT && !showAllNotifications ? (
+            <Pressable
+              accessibilityRole="button"
+              disabled={loadingAllNotifications}
+              onPress={() => void revealAllNotifications()}
+              style={{minHeight: 44, alignItems: 'center', justifyContent: 'center'}}
+            >
+              <Text style={{color: t.accent, fontWeight: '700'}}>
+                {loadingAllNotifications ? 'Loading all notifications…' : 'See all notifications'}
+              </Text>
+            </Pressable>
+          ) : null}
+          {embedded && showAllNotifications && notificationsToDisplay.length > NOTIFICATION_PREVIEW_COUNT ? (
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setShowAllNotifications(false)}
+              style={{minHeight: 44, alignItems: 'center', justifyContent: 'center'}}
+            >
+              <Text style={{color: t.accent, fontWeight: '700'}}>Show fewer</Text>
+            </Pressable>
+          ) : null}
         </View>
         ) : null}
     </>

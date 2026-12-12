@@ -12,8 +12,8 @@ function urlParams(url: string) {
     accessToken: hash.get('access_token') ?? query.get('access_token'),
     refreshToken: hash.get('refresh_token') ?? query.get('refresh_token'),
     authCode: query.get('code'),
-    tokenHash: query.get('token_hash'),
-    tokenType: query.get('type'),
+    tokenHash: query.get('token_hash') ?? hash.get('token_hash'),
+    tokenType: query.get('type') ?? hash.get('type'),
   };
 }
 
@@ -36,10 +36,10 @@ export function HouseholdInviteHandler() {
         } else if (params.authCode) {
           const {error} = await supabase.auth.exchangeCodeForSession(params.authCode);
           if (error) throw error;
-        } else if (params.tokenHash && ['invite', 'magiclink', 'signup', 'email'].includes(params.tokenType ?? '')) {
+        } else if (params.tokenHash && ['invite', 'magiclink', 'signup', 'email', 'recovery'].includes(params.tokenType ?? '')) {
           const {error} = await supabase.auth.verifyOtp({
             token_hash: params.tokenHash,
-            type: params.tokenType as 'invite' | 'magiclink' | 'signup' | 'email',
+            type: params.tokenType as 'invite' | 'magiclink' | 'signup' | 'email' | 'recovery',
           });
           if (error) throw error;
         }
@@ -55,6 +55,8 @@ export function HouseholdInviteHandler() {
             'Your account joined the shared workspace. The owner must enable access to each private module.',
           );
           await router.replace('/');
+        } else if (params.tokenType === 'recovery') {
+          await router.replace('/reset-password');
         } else if (params.accessToken || params.authCode || params.tokenHash) {
           await router.replace('/');
         }

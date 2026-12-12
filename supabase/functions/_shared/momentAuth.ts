@@ -81,18 +81,6 @@ export class AuthError extends Error {
   }
 }
 
-export async function queueMomentCapturePush(userId: string, momentId: string) {
-  const {url} = getSupabaseEnv();
-  const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  if (!key) throw new AuthError('Moment notification service is not configured.', 503);
-  const response = await fetch(`${url}/rest/v1/rpc/queue_moment_capture_push`, {
-    method: 'POST',
-    headers: {apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json'},
-    body: JSON.stringify({p_user_id: userId, p_moment_id: momentId}),
-  });
-  if (!response.ok) throw new AuthError('Moment saved. Retry to queue its capture notification.', 503);
-}
-
 export function isValidUuid(value: unknown): value is string {
   return typeof value === 'string' && UUID_RE.test(value);
 }

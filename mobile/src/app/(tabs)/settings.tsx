@@ -1,5 +1,6 @@
 import React, {useEffect, useState} from 'react';
-import {Alert, Linking, Platform, Pressable, Switch, Text, View} from 'react-native';
+import {Alert, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View} from 'react-native';
+import {Ionicons} from '@expo/vector-icons';
 import {useDevice} from '../../contexts/DeviceContext';
 import {useAuth} from '../../contexts/AppContext';
 import * as ImagePicker from 'expo-image-picker';
@@ -55,6 +56,8 @@ function NameEditor({data, disabled, onSave}: {
   );
 }
 
+type SettingsPage = 'iot' | 'theme' | 'account';
+
 export default function Settings() {
   const t = useTheme();
   const room = useDevice(s => s.data?.room);
@@ -78,6 +81,35 @@ export default function Settings() {
   } = useAppUpdates();
   const [notifStatus, setNotifStatus] = useState<string>('unknown');
   const [photoStatus, setPhotoStatus] = useState<string>('unknown');
+  const [settingsPage, setSettingsPage] = useState<SettingsPage>('account');
+  const [menuVisible, setMenuVisible] = useState(false);
+
+  const pageTitle = settingsPage === 'iot'
+    ? 'IoT'
+    : settingsPage === 'theme' ? 'Theme and color' : 'Account';
+  const pageOptions = [
+    {key: 'account', title: 'Account', description: 'Access, account details and permissions', icon: 'person-outline'},
+    {key: 'iot', title: 'IoT', description: 'Room, light and gesture settings', icon: 'hardware-chip-outline'},
+    {key: 'theme', title: 'Theme and color', description: 'Card theme and background', icon: 'color-palette-outline'},
+  ] as const;
+
+  const header = (
+    <View style={[styles.header, {borderColor: t.line}]}>
+      <View style={{flex: 1, gap: 4}}>
+        <Txt muted>SMARTROOM · SETTINGS</Txt>
+        <Txt big>{pageTitle}</Txt>
+      </View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Open settings menu"
+        onPress={() => setMenuVisible(true)}
+        style={{width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center',
+          backgroundColor: t.soft, borderWidth: 1, borderColor: t.line}}
+      >
+        <Ionicons name="menu" size={24} color={t.text} />
+      </Pressable>
+    </View>
+  );
 
   useEffect(() => {
     void (async () => {
@@ -177,7 +209,9 @@ export default function Settings() {
   }
 
   return (
-    <Screen title="Settings">
+    <Screen title={pageTitle} header={header}>
+      {settingsPage === 'account' ? (
+        <>
       {nativeRelease ? (
         <Card>
           <View style={styles.row}>
@@ -217,7 +251,9 @@ export default function Settings() {
           {updateError ? <Text style={{color: t.bad, fontSize: 12}}>{updateError}</Text> : null}
         </Card>
       ) : null}
-      {room && relays && settings ? (
+        </>
+      ) : null}
+      {settingsPage === 'iot' && room && relays && settings ? (
         <>
           <NameEditor
             key={JSON.stringify([room, relays.map(({id, name}) => [id, name])])}
@@ -233,14 +269,16 @@ export default function Settings() {
           <Gesture settings={settings} busy={unavailable} mutate={mutate}/>
         </>
       ) : null}
-      <Card>
+      {settingsPage === 'iot' ? <Card>
         <Txt>Clock display</Txt>
         <Txt muted>Choose how the time appears on the home screen. Saved on this phone.</Txt>
         <View style={styles.row}>
           <View style={{flex: 1}}><Button label="Digital" secondary={clockMode !== 'digital'} disabled={!clockModeReady} onPress={() => setClockMode('digital')}/></View>
           <View style={{flex: 1}}><Button label="Analog" secondary={clockMode !== 'analog'} disabled={!clockModeReady} onPress={() => setClockMode('analog')}/></View>
         </View>
-      </Card>
+      </Card> : null}
+      {settingsPage === 'theme' ? (
+        <>
       <Card>
         <View style={styles.row}>
           <View style={{flex: 1}}>
@@ -328,6 +366,10 @@ export default function Settings() {
         </View>
         {background?.kind==='image'?<Txt muted>Photo background selected</Txt>:null}
       </Card>
+        </>
+      ) : null}
+      {settingsPage === 'account' ? (
+        <>
       <Card>
         <Txt>App permissions</Txt>
         <Txt muted>Allow notifications for reminders and photo library access (including Google Photos on Android).</Txt>
@@ -338,7 +380,7 @@ export default function Settings() {
       </Card>
       {session?.user.id ? <HouseholdAccess /> : null}
       <Card>
-        <Txt>Account</Txt>
+        <Txt>Account details</Txt>
         <Txt muted>{session?.user.email ?? ''}</Txt>
         <Txt muted>Controller ID (for future firmware setup)</Txt>
         <Text selectable style={{color: t.muted}}>{deviceId ?? 'Unavailable'}</Text>
@@ -346,6 +388,65 @@ export default function Settings() {
           if (error) Alert.alert('Sign out', error.message);
         })}/>
       </Card>
+        </>
+      ) : null}
+      <Modal
+        visible={menuVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuVisible(false)}
+      >
+        <View style={{flex: 1, flexDirection: 'row', backgroundColor: 'rgba(0,0,0,0.5)'}}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Close settings menu"
+            onPress={() => setMenuVisible(false)}
+            style={StyleSheet.absoluteFill}
+          />
+          <View style={{width: 290, maxWidth: '84%', paddingTop: 48, paddingHorizontal: 16,
+            paddingBottom: 24, gap: 12, backgroundColor: t.bg, borderRightWidth: 1, borderColor: t.line,
+            zIndex: 1}}>
+            <View style={[styles.row, {justifyContent: 'space-between', marginBottom: 8}]}>
+              <View style={{gap: 4}}>
+                <Txt muted>SMARTROOM</Txt>
+                <Txt>Settings</Txt>
+              </View>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Close settings menu"
+                onPress={() => setMenuVisible(false)}
+                style={{width: 40, height: 40, borderRadius: 20, alignItems: 'center',
+                  justifyContent: 'center', backgroundColor: t.soft}}
+              >
+                <Ionicons name="close" size={22} color={t.text} />
+              </Pressable>
+            </View>
+            {pageOptions.map(option => {
+              const selected = settingsPage === option.key;
+              return (
+                <Pressable
+                  key={option.key}
+                  accessibilityRole="button"
+                  accessibilityState={{selected}}
+                  onPress={() => {
+                    setSettingsPage(option.key);
+                    setMenuVisible(false);
+                  }}
+                  style={{flexDirection: 'row', alignItems: 'center', gap: 12, padding: 13,
+                    borderRadius: 14, borderWidth: 1, borderColor: selected ? t.accent : t.line,
+                    backgroundColor: selected ? t.activeSurface : t.soft}}
+                >
+                  <Ionicons name={option.icon} size={22} color={selected ? t.accent : t.muted} />
+                  <View style={{flex: 1, gap: 3}}>
+                    <Txt>{option.title}</Txt>
+                    <Txt muted>{option.description}</Txt>
+                  </View>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </Modal>
     </Screen>
   );
 }

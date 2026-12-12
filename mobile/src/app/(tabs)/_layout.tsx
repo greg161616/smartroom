@@ -10,6 +10,7 @@ import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {DeviceProvider} from '../../contexts/DeviceContext';
 import {useTheme} from '../../components/ui';
 import {StartupSkeleton} from '../../components/Screen';
+import {ProfileCompletionGate} from '../../components/ProfileCompletionGate';
 import {ReminderService} from '../../components/ReminderService';
 import {supabase} from '../../lib/supabase';
 
@@ -223,31 +224,33 @@ export default function Layout() {
   const workspaceKey = `${workspaceOwnerId}:${activeWorkspace?.modules.join(',') ?? ''}`;
 
   return (
-    <DeviceProvider key={workspaceKey}>
-      <GestureDetector gesture={tabSwipe}>
-        <View style={{flex: 1}}>
-          <Tabs
-            key={workspaceKey}
-            tabBar={props => <FloatingTabBar {...(props as unknown as TabBarProps)} />}
-            screenOptions={{
-              headerShown: false,
-              animation: 'shift',
-              sceneStyle: {backgroundColor: sceneBackground},
-            }}
-          >
-            <Tabs.Screen name="index" options={{title: 'Home'}} />
-            <Tabs.Screen name="schedules" options={{href: null}} />
-            <Tabs.Screen name="notes" options={{title: 'Notes'}} />
-            <Tabs.Screen name="workout" options={{href: null}} />
-            <Tabs.Screen name="salary" options={{href: null}} />
-            <Tabs.Screen name="calendar" options={{title: 'Calendar'}} />
-            <Tabs.Screen name="automation" options={{href: null}} />
-            <Tabs.Screen name="activity" options={{title: 'Activity'}} />
-            <Tabs.Screen name="settings" options={{title: 'Settings'}} />
-          </Tabs>
-        </View>
-      </GestureDetector>
-      <ReminderService />
-    </DeviceProvider>
+    <ProfileCompletionGate>
+      <DeviceProvider key={workspaceKey}>
+        <GestureDetector gesture={tabSwipe}>
+          <View style={{flex: 1}}>
+            <Tabs
+              key={workspaceKey}
+              tabBar={props => <FloatingTabBar {...(props as unknown as TabBarProps)} />}
+              screenOptions={{
+                headerShown: false,
+                animation: 'shift',
+                sceneStyle: {backgroundColor: sceneBackground},
+              }}
+            >
+              <Tabs.Screen name="index" options={{title: 'Home'}} />
+              <Tabs.Screen name="schedules" options={{href: null}} />
+              <Tabs.Screen name="notes" options={{title: 'Notes'}} />
+              <Tabs.Screen name="workout" options={{href: null}} />
+              <Tabs.Screen name="salary" options={{href: null}} />
+              <Tabs.Screen name="calendar" options={{title: 'Calendar'}} />
+              <Tabs.Screen name="automation" options={{href: null}} />
+              <Tabs.Screen name="activity" options={{title: 'Activity'}} />
+              <Tabs.Screen name="settings" options={{title: 'Settings'}} />
+            </Tabs>
+          </View>
+        </GestureDetector>
+        <ReminderService />
+      </DeviceProvider>
+    </ProfileCompletionGate>
   );
 }

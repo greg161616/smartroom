@@ -32,7 +32,7 @@ function PageContent({initialSection}: {initialSection: ActivitySection}) {
    </View>
    <View style={{flexDirection:'row',gap:8}}>
     {([
-     ['notifications','Notifications & reminders'],
+     ['notifications','Notifications'],
      ['device','Device activity'],
     ] as const).map(([id,label])=>{
      if(id==='notifications'&&!activityAllowed||id==='device'&&!iotAllowed)return null;
