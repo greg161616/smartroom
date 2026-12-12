@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
+import Animated, {FadeInDown, FadeOutDown, useAnimatedStyle, useDerivedValue, withSpring} from 'react-native-reanimated';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {Image as ExpoImage} from 'expo-image';
 import {useAuth} from '../../contexts/AppContext';
@@ -186,6 +187,13 @@ export default function NotesPage() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [momentPreviews, setMomentPreviews] = useState<MomentPreview[]>([]);
   const [momentsOpen, setMomentsOpen] = useState(false);
+  const [fabOpen, setFabOpen] = useState(false);
+  const [recordTrigger, setRecordTrigger] = useState(0);
+  const [cameraTrigger, setCameraTrigger] = useState(0);
+  const fabProgress = useDerivedValue(() => withSpring(fabOpen ? 1 : 0, {damping: 18, stiffness: 260}));
+  const fabIconStyle = useAnimatedStyle(() => ({
+    transform: [{rotate: `${fabProgress.get() * 45}deg`}],
+  }));
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
@@ -398,11 +406,6 @@ export default function NotesPage() {
           </View>
           <View style={styles.headerActions}>
             <MomentPeekButton previews={momentPreviews} onPress={() => setMomentsOpen(true)} />
-            <Pressable accessibilityRole="button" accessibilityLabel="Create note" onPress={() => void createNote()}
-              style={[styles.addButton, {backgroundColor: t.accent}]}>
-              <Ionicons name="add" size={22} color={contrastOn(t.accent)} />
-              <Text style={[styles.addButtonText, {color: contrastOn(t.accent)}]}>New note</Text>
-            </Pressable>
           </View>
         </View>
 
@@ -428,7 +431,7 @@ export default function NotesPage() {
         ) : null}
 
         <ScrollView contentContainerStyle={styles.notesList} keyboardShouldPersistTaps="handled">
-          {userId ? <VoiceNotesPanel key={userId} userId={userId} /> : null}
+          {userId ? <VoiceNotesPanel key={userId} userId={userId} recordTrigger={recordTrigger} /> : null}
           {loading ? <ActivityIndicator color={t.accent} style={{marginTop: 32}} /> : null}
           {!loading && !loadError && visibleNotes.length === 0 ? (
             <View style={[styles.emptyCard, {backgroundColor: t.card, borderColor: t.line}]}>
@@ -450,7 +453,93 @@ export default function NotesPage() {
         </ScrollView>
       </View>
 
-      <MomentsTab key={userId ?? 'signed-out'} galleryVisible={momentsOpen} onCloseGallery={() => setMomentsOpen(false)} />
+      <MomentsTab
+        key={userId ?? 'signed-out'}
+        galleryVisible={momentsOpen}
+        onCloseGallery={() => setMomentsOpen(false)}
+        cameraTrigger={cameraTrigger}
+      />
+
+      {fabOpen ? (
+        <Pressable
+          accessibilityLabel="Close add menu"
+          onPress={() => setFabOpen(false)}
+          style={styles.fabBackdrop}
+        />
+      ) : null}
+
+      <View pointerEvents="box-none" style={styles.fabContainer}>
+        {fabOpen ? (
+          <View style={styles.fabMenu}>
+            {([
+              {
+                key: 'note',
+                label: 'New note',
+                icon: 'document-text-outline',
+                onPress: () => {
+                  setFabOpen(false);
+                  void createNote();
+                },
+              },
+              {
+                key: 'record',
+                label: 'Record voice',
+                icon: 'mic-outline',
+                onPress: () => {
+                  setFabOpen(false);
+                  setRecordTrigger(v => v + 1);
+                },
+              },
+              {
+                key: 'moment',
+                label: 'Instant moment',
+                icon: 'camera-outline',
+                onPress: () => {
+                  setFabOpen(false);
+                  setCameraTrigger(v => v + 1);
+                },
+              },
+            ] as const).map((item, index) => (
+              <Animated.View
+                key={item.key}
+                entering={FadeInDown.delay((2 - index) * 35).duration(150)}
+                exiting={FadeOutDown.duration(110)}
+              >
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={item.onPress}
+                  style={({pressed}) => [
+                    styles.fabChoice,
+                    {
+                      backgroundColor: t.soft,
+                      borderColor: t.line,
+                      opacity: pressed ? 0.82 : 1,
+                    },
+                  ]}
+                >
+                  <Text style={[styles.fabChoiceText, {color: t.text}]}>{item.label}</Text>
+                  <View style={[styles.fabChoiceIcon, {backgroundColor: item.key === 'moment' ? 'rgba(168,85,247,0.18)' : withAlpha(t.accent, 0.16)}]}>
+                    <Ionicons name={item.icon} size={17} color={item.key === 'moment' ? '#A855F7' : t.accent} />
+                  </View>
+                </Pressable>
+              </Animated.View>
+            ))}
+          </View>
+        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={fabOpen ? 'Close add menu' : 'Open add menu'}
+          onPress={() => setFabOpen(open => !open)}
+          style={({pressed}) => [
+            styles.fabButton,
+            {backgroundColor: t.accent, opacity: pressed ? 0.88 : 1},
+          ]}
+        >
+          <Animated.View style={fabIconStyle}>
+            <Ionicons name="add" size={26} color={contrastOn(t.accent)} />
+          </Animated.View>
+        </Pressable>
+      </View>
 
       <Modal visible={editorVisible} animationType="slide" onRequestClose={() => void closeEditor()}>
         <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[styles.editorScreen, {backgroundColor: t.bg}]}>
@@ -555,7 +644,7 @@ const styles = StyleSheet.create({
   addButtonText: {fontWeight: '700'},
   searchBox: {minHeight: 48, borderRadius: 13, borderWidth: 1, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 9},
   searchInput: {flex: 1, fontSize: 15, paddingVertical: 10},
-  notesList: {gap: 12, paddingBottom: 100},
+  notesList: {gap: 12, paddingBottom: 140},
   noteCard: {borderWidth: 1, borderRadius: 16, padding: 15, gap: 10},
   noteCardHeading: {flexDirection: 'row', alignItems: 'center', gap: 12},
   noteTitle: {fontSize: 17, fontWeight: '700', flex: 1},
@@ -581,4 +670,42 @@ const styles = StyleSheet.create({
   checklistInput: {flex: 1, minHeight: 42, borderBottomWidth: StyleSheet.hairlineWidth, fontSize: 15, paddingVertical: 8},
   editorFooter: {borderTopWidth: StyleSheet.hairlineWidth, padding: 16, paddingHorizontal: 20, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 10},
   footerText: {fontSize: 11, flex: 1},
+  fabBackdrop: {...StyleSheet.absoluteFill, backgroundColor: '#00000048'},
+  fabContainer: {position: 'absolute', right: 18, bottom: 196, alignItems: 'flex-end', gap: 10, zIndex: 15},
+  fabMenu: {alignItems: 'flex-end', gap: 9},
+  fabChoice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingLeft: 14,
+    paddingRight: 7,
+    paddingVertical: 7,
+    borderRadius: 24,
+    borderWidth: 1,
+    shadowColor: '#000000',
+    shadowOpacity: 0.2,
+    shadowRadius: 8,
+    shadowOffset: {width: 0, height: 4},
+    elevation: 5,
+  },
+  fabChoiceIcon: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fabChoiceText: {fontSize: 13, fontWeight: '700'},
+  fabButton: {
+    width: 54,
+    height: 54,
+    borderRadius: 27,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#000000',
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    shadowOffset: {width: 0, height: 4},
+    elevation: 6,
+  },
 });

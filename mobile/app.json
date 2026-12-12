@@ -3,6 +3,15 @@
     "name": "SmartRoom",
     "slug": "smartroom-iot",
     "version": "1.0.0",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "enabled": true,
+      "url": "https://u.expo.dev/5348e4dd-3f80-4b06-895c-6a59dbfae359",
+      "checkAutomatically": "NEVER",
+      "fallbackToCacheTimeout": 0
+    },
     "orientation": "portrait",
     "icon": "./assets/smartroom/icon.png",
     "scheme": "mobile",
@@ -13,7 +22,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/smartroom/adaptive-foreground.png",
-        "backgroundColor": "#0B1220",
+        "backgroundColor": "#FFFFFF",
         "monochromeImage": "./assets/smartroom/adaptive-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
@@ -68,6 +77,7 @@
       ],
       "expo-image",
       "expo-notifications",
+      "expo-updates",
       "expo-status-bar",
       "expo-sharing"
     ],

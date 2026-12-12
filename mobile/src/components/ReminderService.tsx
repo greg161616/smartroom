@@ -54,6 +54,10 @@ export function ReminderService() {
       router.push('/notes' as never);
       return;
     }
+    if (data?.path === '/settings') {
+      router.push('/settings' as never);
+      return;
+    }
     router.push({pathname: '/activity', params: {section: 'notifications'}} as never);
   }, [router]);
 

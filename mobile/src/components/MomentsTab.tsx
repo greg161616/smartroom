@@ -340,9 +340,11 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
 export default function MomentsTab({
   galleryVisible,
   onCloseGallery,
+  cameraTrigger = 0,
 }: {
   galleryVisible: boolean;
   onCloseGallery: () => void;
+  cameraTrigger?: number;
 }) {
   const t = useTheme();
   const {session, background} = useAuth();
@@ -351,8 +353,9 @@ export default function MomentsTab({
   const {width: windowWidth, height: windowHeight} = useWindowDimensions();
   const gridWidth = Math.max(180, Math.min(windowWidth, 760) - 36);
   const tileSize = (gridWidth - 16) / 3;
-  const viewerPhotoWidth = Math.max(0, Math.min(windowWidth - 32, 760));
-  const viewerPhotoHeight = Math.max(0, Math.min(windowHeight - 180, 860));
+  const viewerPhotoSize = Math.max(200, Math.min(windowWidth - 56, windowHeight - 240, 340));
+  const viewerPhotoWidth = viewerPhotoSize;
+  const viewerPhotoHeight = viewerPhotoSize;
   const cameraPreviewSize = Math.max(220, Math.min(windowWidth - 32, windowHeight * 0.56 || windowWidth - 32, 460));
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [moments, setMoments] = useState<GalleryMoment[]>([]);
@@ -540,6 +543,15 @@ export default function MomentsTab({
     };
   }, [loadPage, uploadPending, userId]);
 
+  useEffect(() => {
+    if (galleryVisible && userId) {
+      offsetRef.current = 0;
+      hasMoreRef.current = true;
+      setHasMore(true);
+      void loadPage(true);
+    }
+  }, [galleryVisible, loadPage, userId]);
+
   const retryQueued = useCallback(() => {
     pendingRef.current
       .filter(item => item.status !== 'uploading')
@@ -585,7 +597,7 @@ export default function MomentsTab({
   );
   const showingRecentStack = viewerScope === 'recent';
   const viewerItems = showingRecentStack ? recentMoments : visibleGallery;
-  const viewerColor = showingRecentStack ? t.text : '#FFFFFF';
+  const viewerColor = '#FFFFFF';
   const stackSize = Math.min(windowWidth * 0.78, windowHeight * 0.66, 460);
 
   const groupedRows = useMemo(() => {
@@ -709,6 +721,14 @@ export default function MomentsTab({
     }, 10_000);
     return () => clearTimeout(timer);
   }, [cameraVisible, cameraPermission?.granted, cameraFacing, cameraReady, cameraError]);
+
+  const lastCameraTriggerRef = useRef(0);
+  useEffect(() => {
+    if (cameraTrigger > 0 && cameraTrigger !== lastCameraTriggerRef.current) {
+      lastCameraTriggerRef.current = cameraTrigger;
+      void openCamera();
+    }
+  }, [cameraTrigger, openCamera]);
 
   const takeCameraPhoto = async () => {
     if (!cameraRef.current || !canTakePhoto) return;
@@ -927,9 +947,9 @@ export default function MomentsTab({
                     onCloseGallery();
                     setTimeout(() => void openCamera(), 150);
                   }}
-                  style={[styles.iconAction, {backgroundColor: t.accent, borderColor: t.accent}]}
+                  style={[styles.iconAction, {backgroundColor: '#A855F7', borderColor: '#A855F7'}]}
                 >
-                  <Ionicons name="camera-outline" size={20} color={contrastOn(t.accent)} />
+                  <Ionicons name="camera-outline" size={20} color="#FFFFFF" />
                 </Pressable>
               </View>
             </View>
@@ -1073,8 +1093,7 @@ export default function MomentsTab({
             </View>
           </SafeAreaView>
         ) : (
-          <SafeAreaView edges={showingRecentStack ? ['top', 'bottom'] : []}
-            style={[styles.viewerScreen, showingRecentStack && {backgroundColor: t.bg}]}>
+          <SafeAreaView edges={showingRecentStack ? ['top', 'bottom'] : []} style={styles.viewerScreen}>
             <View style={styles.viewerContent}>
               {showingRecentStack ? viewerIndex !== null && (
                 <MomentDeck key={recentMoments.map(item => item.id).join('-')} items={recentMoments}
@@ -1118,7 +1137,7 @@ export default function MomentsTab({
                           <ExpoImage
                             source={{uri: item.localUri || item.viewUrl, cacheKey: `moment-${userId}-${item.id}`}}
                             style={styles.viewerPhoto}
-                            contentFit="contain"
+                            contentFit="cover"
                             cachePolicy="disk"
                             onError={() => {
                               if (item.status === 'uploaded') void refreshViewUrl(item);
@@ -1198,7 +1217,7 @@ const styles = StyleSheet.create({
   peekWrap: {
     position: 'absolute',
     right: -18,
-    bottom: 132,
+    bottom: 92,
     width: 86,
     height: 92,
     alignItems: 'center',
@@ -1249,7 +1268,7 @@ const styles = StyleSheet.create({
   listContent: {gap: 16, flexGrow: 1},
   dateGroup: {gap: 9},
   dateHeading: {fontSize: 14, fontWeight: '700', marginTop: 8},
-  tileRow: {flexDirection: 'row', gap: 8},
+  tileRow: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   tile: {borderRadius: 16, overflow: 'hidden'},
   tilePlaceholder: {flex: 1, alignItems: 'center', justifyContent: 'center'},
   favoriteBadge: {position: 'absolute', right: 7, top: 7, padding: 3, backgroundColor: '#00000066', borderRadius: 14},
@@ -1269,8 +1288,8 @@ const styles = StyleSheet.create({
   cameraErrorDetail: {color: '#B9B3C4', fontSize: 12, textAlign: 'center'},
   cameraControls: {width: 250, alignSelf: 'center', flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginTop: 16, marginBottom: 22},
   cameraSideControl: {position: 'absolute', right: 0, width: 48, height: 48, borderRadius: 24, backgroundColor: '#1A191E', alignItems: 'center', justifyContent: 'center'},
-  shutterOuter: {width: 92, height: 92, borderRadius: 46, borderWidth: 5, borderTopColor: '#D946EF', borderLeftColor: '#EC4899', borderRightColor: '#A855F7', borderBottomColor: '#F59E0B', alignItems: 'center', justifyContent: 'center'},
-  shutterMiddle: {width: 78, height: 78, borderRadius: 39, backgroundColor: '#54505C', alignItems: 'center', justifyContent: 'center'},
+  shutterOuter: {width: 92, height: 92, borderRadius: 46, borderWidth: 5, borderTopColor: '#C084FC', borderLeftColor: '#A855F7', borderRightColor: '#9333EA', borderBottomColor: '#7E22CE', alignItems: 'center', justifyContent: 'center'},
+  shutterMiddle: {width: 78, height: 78, borderRadius: 39, backgroundColor: '#6B21A8', alignItems: 'center', justifyContent: 'center'},
   shutterInner: {width: 58, height: 58, borderRadius: 29, backgroundColor: '#FFFFFF'},
   saveButtonText: {color: '#C084FC', fontWeight: '800', fontSize: 15},
   viewerScreen: {flex: 1, backgroundColor: '#050407'},
@@ -1280,7 +1299,7 @@ const styles = StyleSheet.create({
   stackToolbar: {backgroundColor: 'transparent'},
   viewerHeader: {position: 'absolute', top: 0, left: 0, right: 0, minHeight: 72, paddingTop: 20, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#00000055'},
   viewerDate: {color: '#FFFFFF', fontSize: 12, fontWeight: '600'},
-  viewerPhotoFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 22, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#111013'},
+  viewerPhotoFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 36, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#111013'},
   viewerPhoto: {width: '100%', height: '100%'},
   viewerFooter: {position: 'absolute', bottom: 0, left: 0, right: 0, paddingHorizontal: 20, paddingTop: 26, paddingBottom: 26, backgroundColor: '#00000072', gap: 12},
   viewerCaption: {color: '#FFFFFF', fontSize: 15, lineHeight: 21},

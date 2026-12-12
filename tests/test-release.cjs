@@ -16,7 +16,7 @@ try{
  assert.notEqual(run().status,0);assert.deepEqual(JSON.parse(fs.readFileSync(path.join(tmp,'app.json'))),initial);
  const result=run({SMARTROOM_ANDROID_PACKAGE:'com.old.app',SMARTROOM_VERSION_CODE:'5'});assert.equal(result.status,0,result.stderr);
  const app=JSON.parse(fs.readFileSync(path.join(tmp,'app.json'))).expo;
- assert.equal(app.android.package,'com.old.app');assert.equal(app.android.versionCode,5);assert.equal(app.android.allowBackup,false);assert.equal(app.extra.eas.projectId,'abc');assert.equal(app.slug,'old');assert.equal(app.plugins.filter(p=>Array.isArray(p)&&p[0]==='expo-splash-screen').length,1);assert.ok(app.plugins.includes('custom-plugin'));assert.equal(app.icon,'./assets/smartroom/icon.png');assert.equal(app.android.permissions[0],'VIBRATE');
+ assert.equal(app.android.package,'com.old.app');assert.equal(app.android.versionCode,5);assert.equal(app.android.allowBackup,false);assert.equal(app.android.adaptiveIcon.backgroundColor,'#FFFFFF');assert.equal(app.extra.eas.projectId,'abc');assert.equal(app.slug,'old');assert.equal(app.plugins.filter(p=>Array.isArray(p)&&p[0]==='expo-splash-screen').length,1);assert.ok(app.plugins.includes('custom-plugin'));assert.equal(app.icon,'./assets/smartroom/icon.png');assert.equal(app.android.permissions[0],'VIBRATE');
  assert.equal(JSON.parse(fs.readFileSync(path.join(tmp,'eas.json'))).build['smartroom-apk'].android.buildType,'apk');
  assert.equal(run({SMARTROOM_ANDROID_PACKAGE:'com.old.app'}).status,0);assert.equal(fs.readFileSync(path.join(tmp,'.gitignore'),'utf8').split('# SmartRoom release protection').length,2);
  assert.notEqual(run({SMARTROOM_ANDROID_PACKAGE:'com.old.app',SMARTROOM_VERSION_CODE:'1'}).status,0);

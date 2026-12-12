@@ -223,6 +223,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const [editorVisible, setEditorVisible] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'unread' | 'active' | 'completed' | 'failed'>('all');
+  const [view, setView] = useState<'feed' | 'upcoming' | 'settings'>('feed');
   const [draft, setDraft] = useState({
     title: '',
     body: '',
@@ -643,19 +644,39 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           : null}
 
         <View style={{flexDirection: 'row', gap: 8}}>
-          {[
-            ['Upcoming', counts.upcoming],
-            ['Active', counts.active],
-            ['Done', counts.completed],
-            ['Failed', counts.failed],
-          ].map(([label, count]) => (
-            <View key={String(label)} style={[cardStyle, {flex: 1, minHeight: 76, borderRadius: 14, borderWidth: 1, padding: 10, justifyContent: 'center'}]}>
-              <Text style={{color: t.muted, fontSize: 11}}>{label}</Text>
-              <Text style={{color: t.text, fontSize: 21, fontWeight: '800'}}>{count}</Text>
-            </View>
-          ))}
+          {([
+            ['feed', `Feed${counts.unread ? ` (${counts.unread})` : ''}`],
+            ['upcoming', `Upcoming (${counts.upcoming})`],
+            ['settings', 'Settings'],
+          ] as const).map(([id, label]) => {
+            const active = view === id;
+            return (
+              <Pressable
+                key={id}
+                accessibilityRole="tab"
+                accessibilityState={{selected: active}}
+                onPress={() => setView(id)}
+                style={{
+                  flex: 1,
+                  minHeight: 38,
+                  borderRadius: 12,
+                  borderWidth: 1,
+                  borderColor: active ? t.accent : t.line,
+                  backgroundColor: active ? withAlpha(t.accent, 0.16) : withAlpha(t.card, 0.72),
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 8,
+                }}
+              >
+                <Text numberOfLines={1} style={{color: active ? t.accent : t.muted, fontWeight: '700', fontSize: 13}}>
+                  {label}
+                </Text>
+              </Pressable>
+            );
+          })}
         </View>
 
+        {view === 'upcoming' ? (
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
             <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Upcoming reminders</Text>
@@ -741,7 +762,9 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
             </View>
           ) : null}
         </View>
+        ) : null}
 
+        {view === 'settings' ? (
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Notification settings</Text>
           <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12}}>
@@ -778,7 +801,9 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           </Text>
           <ActionButton label="Send test notification" secondary onPress={() => void createTestNotification()} />
         </View>
+        ) : null}
 
+        {view === 'feed' ? (
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
             <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Recent workouts</Text>
@@ -797,7 +822,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
             <Text style={{color: t.muted}}>No completed workout sessions yet.</Text>
           )}
         </View>
+        ) : null}
 
+        {view === 'settings' ? (
+        <>
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Attendance reminders</Text>
           <Text style={{color: t.muted, fontSize: 12}}>Select workdays explicitly; reminders never create or modify attendance records.</Text>
@@ -810,8 +838,8 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                   attendance_weekdays: selected
                     ? current.attendance_weekdays.filter(item => item !== weekday)
                     : [...current.attendance_weekdays, weekday].sort((a, b) => a - b),
-                }))} style={{paddingHorizontal: 7, paddingVertical: 8, borderRadius: 9, backgroundColor: selected ? `${PURPLE}28` : t.soft}}>
-                  <Text style={{color: selected ? PURPLE : t.muted, fontSize: 12, fontWeight: '700'}}>{day}</Text>
+                }))} style={{paddingHorizontal: 7, paddingVertical: 8, borderRadius: 9, backgroundColor: selected ? withAlpha(t.accent, 0.16) : t.soft}}>
+                  <Text style={{color: selected ? t.accent : t.muted, fontSize: 12, fontWeight: '700'}}>{day}</Text>
                 </Pressable>
               );
             })}
@@ -831,8 +859,8 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
             <Switch
               value={preferences.salary_cutoff_enabled}
               onValueChange={value => setPreferences(current => ({...current, salary_cutoff_enabled: value}))}
-              trackColor={{false: t.line, true: `${PURPLE}88`}}
-              thumbColor={preferences.salary_cutoff_enabled ? PURPLE : t.muted}
+              trackColor={{false: t.line, true: withAlpha(t.accent, 0.5)}}
+              thumbColor={preferences.salary_cutoff_enabled ? t.accent : t.muted}
             />
           </View>
           <View style={{flexDirection: 'row', gap: 9}}>
@@ -841,7 +869,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           </View>
           <ActionButton label={saving ? 'Saving…' : 'Save reminder settings'} onPress={() => void savePreferences()} disabled={saving} />
         </View>
+        </>
+        ) : null}
 
+        {view === 'feed' ? (
         <View style={[cardStyle, {borderWidth: 1, borderRadius: 16, padding: 14, gap: 12}]}>
           <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
             <Text style={{color: t.text, fontSize: 17, fontWeight: '700'}}>Notification history</Text>
@@ -866,7 +897,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                     {notification.source_type.replace('_', ' ')} · {formattedTime(Date.parse(notification.created_at))} · {notification.status}
                   </Text>
                   {notification.delivery_error ? (
-                    <Text style={{color: t.bad, fontSize: 11}}>Browser delivery failed: {notification.delivery_error}</Text>
+                    <Text style={{color: t.bad, fontSize: 11}}>Delivery failed: {notification.delivery_error}</Text>
                   ) : null}
                 </View>
               </View>
@@ -886,7 +917,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
             </View>
           ))}
         </View>
-        <ActionButton label={saving ? 'Saving…' : 'Save all settings'} secondary onPress={() => void savePreferences()} disabled={saving} />
+        ) : null}
     </>
   );
   if (embedded) return <View style={{gap: 14}}>{dashboardContent}</View>;
@@ -894,7 +925,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     <SafeAreaView style={{flex: 1, backgroundColor: background?.kind === 'image' ? 'transparent' : t.bg}} edges={['top']}>
       <ScrollView
         contentContainerStyle={{padding: 18, gap: 14, paddingBottom: 116}}
-        refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadData()} tintColor={PURPLE} />}
+        refreshControl={<RefreshControl refreshing={loading} onRefresh={() => void loadData()} tintColor={t.accent} />}
       >
         {dashboardContent}
       </ScrollView>

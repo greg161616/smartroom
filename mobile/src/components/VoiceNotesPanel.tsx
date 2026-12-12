@@ -37,7 +37,7 @@ import {
   type PendingVoiceNote,
 } from '../lib/voiceNotesQueue';
 
-type Props = {userId: string};
+type Props = {userId: string; recordTrigger?: number};
 type NoteTab = 'summary' | 'transcript' | 'actions';
 type CalendarDraft = {id: string; task: string; date: string; time: string; duration: string};
 
@@ -119,7 +119,7 @@ function Waveform({values, color, inactiveColor}: {values: number[]; color: stri
   );
 }
 
-export default function VoiceNotesPanel({userId}: Props) {
+export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
   const t = useTheme();
   const recorder = useAudioRecorder(RECORDING_OPTIONS);
   const recorderState = useAudioRecorderState(recorder, 180);
@@ -360,7 +360,7 @@ export default function VoiceNotesPanel({userId}: Props) {
     return () => clearInterval(timer);
   }, [recorder, recordingState]);
 
-  const startRecording = async () => {
+  const startRecording = useCallback(async () => {
     if (working || recordingState !== 'idle') return;
     setWorking(true);
     setScreenError('');
@@ -378,7 +378,15 @@ export default function VoiceNotesPanel({userId}: Props) {
     } finally {
       setWorking(false);
     }
-  };
+  }, [recorder, recordingState, working]);
+
+  const lastTriggerRef = useRef(0);
+  useEffect(() => {
+    if (recordTrigger > 0 && recordTrigger !== lastTriggerRef.current) {
+      lastTriggerRef.current = recordTrigger;
+      void startRecording();
+    }
+  }, [recordTrigger, startRecording]);
 
   const pauseResume = () => {
     if (recordingState === 'recording') {

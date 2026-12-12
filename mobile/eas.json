@@ -4,6 +4,7 @@
       "distribution": "internal",
       "developmentClient": false,
       "environment": "production",
+      "channel": "production",
       "android": {
         "buildType": "apk"
       }
@@ -12,6 +13,7 @@
       "distribution": "store",
       "developmentClient": false,
       "environment": "production",
+      "channel": "production",
       "android": {
         "buildType": "app-bundle"
       }

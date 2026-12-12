@@ -34,7 +34,7 @@ delete app.splash;
 app.name='SmartRoom'; app.slug=app.extra?.eas?.projectId ? app.slug : 'smartroom-iot';
 app.scheme=app.scheme||'smartroom';app.version=version;app.orientation='portrait';
 app.userInterfaceStyle='automatic';app.icon=asset+'icon.png';app.plugins=plugins;
-app.android={...oldAndroid,package:packageId,versionCode,allowBackup:false,adaptiveIcon:{foregroundImage:asset+'adaptive-foreground.png',backgroundColor:'#0B1220',monochromeImage:asset+'adaptive-monochrome.png'}};
+app.android={...oldAndroid,package:packageId,versionCode,allowBackup:false,adaptiveIcon:{foregroundImage:asset+'adaptive-foreground.png',backgroundColor:'#FFFFFF',monochromeImage:asset+'adaptive-monochrome.png'}};
 // Preserve existing EAS linkage and build profiles; use unique release profile names.
 const easPath=path.join(root,'eas.json');const eas=fs.existsSync(easPath)?read('eas.json'):{};
 const b=eas.build||{};

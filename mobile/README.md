@@ -23,6 +23,18 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
 3. For invited household members, create a 24-hour code in **Settings → Household notifications**. The other person must accept it and explicitly opt in before receiving any notification types, including attendance and salary. Sharing sends notification content only, not access to the owner's data.
 4. Migration 024 schedules push retries with `pg_cron`/`pg_net`. If Expo push access-token security is enabled, store `expo_push_access_token` in Supabase Vault. Camera captures enqueue after their verified upload completes; event and other scheduled reminders are created by the automation processor.
 
+## In-app app updates
+
+The app checks the EAS Update `production` channel when launched and when it returns to the foreground. When a compatible update is found, it shows a device notification if allowed (otherwise an in-app alert), and an **Update** button appears at the top of Settings. The button is hidden when there is no update. Tapping it downloads and restarts on the new JS/assets. The Settings icon is now the person glyph.
+
+Build and install an EAS APK/AAB after enabling `expo-updates`; the existing installed binary must include the native update client and the `production` channel. Then publish compatible JavaScript/assets changes from `mobile`:
+
+```powershell
+npx eas-cli@latest update --channel production --message "Describe the update"
+```
+
+Building a new native APK/AAB does not itself publish an OTA update. Native dependency, permission, or runtime changes still require a new build and user installation; OTA cannot replace the native binary. EAS Update checks run when the app is open or resumed, so they cannot generate a notification while the app is fully closed. Expo Go and development mode do not support this update flow.
+
 ## Voice note permissions
 
 AI Voice Notes requests microphone access when recording starts. The app uses Expo's `expo-audio`, which is available in Expo Go for foreground recording and playback. Background recording settings in the config plugin apply only to a custom native build, not Expo Go. Web browsers request microphone access through the browser.

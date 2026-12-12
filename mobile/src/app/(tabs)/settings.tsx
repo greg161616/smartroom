@@ -12,6 +12,7 @@ import {backgroundPresets, hueToHex, type BackgroundPreset} from '../../lib/them
 import {useTheme, Txt, Card, Button, Field, styles, err} from '../../components/ui';
 import {Screen} from '../../components/Screen';
 import {NotificationSharing} from '../../components/NotificationSharing';
+import {useAppUpdates} from '../../components/AppUpdateProvider';
 import {supabase} from '../../lib/supabase';
 import {saveRoomNames, type Snapshot} from '../../lib/api';
 import {Gesture} from '../../components/Gesture';
@@ -66,6 +67,7 @@ export default function Settings() {
   const loading = useDevice(s => s.loading);
   const mutate = useDevice(s => s.mutate);
   const {session, isDark, theme, background, setBackground, clockMode, clockModeReady, setClockMode} = useAuth();
+  const {enabled: updatesEnabled, status: updateStatus, installing: updateInstalling, error: updateError, installUpdate} = useAppUpdates();
   const [notifStatus, setNotifStatus] = useState<string>('unknown');
   const [photoStatus, setPhotoStatus] = useState<string>('unknown');
 
@@ -176,6 +178,22 @@ export default function Settings() {
 
   return (
     <Screen title="Settings">
+      {updatesEnabled && updateStatus === 'available' ? (
+        <Card>
+          <View style={styles.row}>
+            <View style={{flex: 1, gap: 4}}>
+              <Txt>Update available</Txt>
+              <Txt muted>A new SmartRoom version is ready to install.</Txt>
+            </View>
+            <Button
+              label={updateInstalling ? 'Updating…' : 'Update'}
+              disabled={updateInstalling}
+              onPress={() => void installUpdate()}
+            />
+          </View>
+          {updateError ? <Text style={{color: t.bad, fontSize: 12}}>{updateError}</Text> : null}
+        </Card>
+      ) : null}
       {room && relays && settings ? (
         <>
           <NameEditor
