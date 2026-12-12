@@ -8,6 +8,7 @@ const activityMigration = read('../supabase/025.sql');
 const accessMigration = read('../supabase/027.sql');
 const permissionDefaultsMigration = read('../supabase/031.sql');
 const momentMigration = read('../supabase/029.sql');
+const momentEnhancementsMigration = read('../supabase/034.sql');
 const notificationDeleteMigration = read('../supabase/033.sql');
 const reminderService = read('../mobile/src/components/ReminderService.tsx');
 const sharingPanel = read('../mobile/src/components/NotificationSharing.tsx');
@@ -55,7 +56,15 @@ assert.match(momentMigration, /recipient\.member_id is distinct from new\.posted
 assert.match(momentMigration, /recipient\.shared_notifications_enabled/);
 assert.match(momentMigration, /module_access\.module_key = 'moments'/);
 assert.match(momentMigration, /moment-shared:/);
+const momentsNotificationTrigger = momentEnhancementsMigration.match(
+  /create or replace function public\.notify_moment_shared_members[\s\S]*?\n\$\$;/i,
+)?.[0];
+assert.ok(momentsNotificationTrigger, 'Moment notification trigger is updated');
+assert.match(momentsNotificationTrigger, /select new\.user_id as member_id/i);
+assert.doesNotMatch(momentsNotificationTrigger, /shared_notifications_enabled/i);
+assert.match(momentEnhancementsMigration, /create trigger moments_notify_shared_members\s+after insert on public\.moments/i);
 assert.match(reminderService, /data\?\.type === 'moment_shared'/);
+assert.match(reminderService, /await switchWorkspace\(ownerId\)/);
 assert.match(automation, /notification\.data\.type === 'moment_shared'/);
 assert.match(notificationDeleteMigration, /grant delete on public\.notifications to authenticated/i);
 assert.match(notificationDeleteMigration, /for delete to authenticated\s+using \(owner_id = \(select auth\.uid\(\)\)\)/i);
@@ -78,4 +87,4 @@ assert.match(permissionDefaultsMigration, /array\['activity', 'calendar', 'momen
 assert.match(permissionDefaultsMigration, /v_module_key not in \('iot', 'salary', 'other'\)/);
 assert.doesNotMatch(permissionDefaultsMigration, /join public\.household_module_access module_access[\s\S]*module_key = 'moments'/);
 
-console.log('Push delivery covers registered sessions, opted-in households, and authorized Moments recipients.');
+console.log('Push delivery covers registered sessions and authorized Moments recipients.');

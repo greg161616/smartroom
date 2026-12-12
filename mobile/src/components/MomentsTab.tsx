@@ -42,7 +42,14 @@ const PAGE_SIZE = 36;
 const MAX_COMPRESSED_BYTES = 300 * 1024;
 const MAX_STORED_BYTES = 2 * 1024 * 1024;
 const PEEK_DURATION_MS = 24 * 60 * 60 * 1000;
+const MAX_PEEK_MOMENTS = 5;
 const MOMENTS_PEEK_BOTTOM =290;
+type MomentFlashMode = 'off' | 'auto' | 'on';
+const FLASH_MODES: {value: MomentFlashMode; label: string}[] = [
+  {value: 'off', label: 'Off'},
+  {value: 'auto', label: 'Auto'},
+  {value: 'on', label: 'On'},
+];
 
 type MomentRecord = {
   id: string;
@@ -201,30 +208,34 @@ function MomentCardImage({item, userId, refreshViewUrl}: MomentImageProps) {
   );
 }
 
-function MomentStack({front, back, userId, capturing, refreshViewUrl}: {
-  front?: GalleryMoment;
-  back?: GalleryMoment;
+function MomentStack({items, userId, capturing, refreshViewUrl}: {
+  items: GalleryMoment[];
   userId: string;
   capturing: boolean;
   refreshViewUrl: (item: GalleryMoment) => void;
 }) {
   const t = useTheme();
+  const cards = items.slice(0, MAX_PEEK_MOMENTS).reverse();
   return (
     <View style={StyleSheet.absoluteFill}>
-      {(['back', 'front'] as const).map(position => {
-        const isFront = position === 'front';
-        const item = isFront ? front : back;
-        const uri = item?.localUri || item?.viewUrl;
+      {cards.length === 0 ? (
+        <View style={[styles.peekCard, {backgroundColor: t.soft, borderColor: t.line, right: 0, top: 8}]}>
+          <View style={styles.peekIconSlot}>
+            {capturing ? <ActivityIndicator color={t.text} size="small" /> : <Ionicons name="camera" size={22} color={t.text} />}
+          </View>
+        </View>
+      ) : cards.map((item, index) => {
+        const depth = cards.length - index - 1;
         return (
-          <View key={position} style={[styles.peekCard, isFront ? styles.peekFrontCard : styles.peekBackCard,
-            {backgroundColor: t.soft, borderColor: t.line}]}>
-            {uri ? (
-              <MomentCardImage item={item} userId={userId} refreshViewUrl={refreshViewUrl} />
-            ) : isFront ? (
-              <View style={styles.peekIconSlot}>
-                {capturing ? <ActivityIndicator color={t.text} size="small" /> : <Ionicons name="camera" size={22} color={t.text} />}
-              </View>
-            ) : null}
+          <View key={item.id} style={[styles.peekCard, {
+            backgroundColor: t.soft,
+            borderColor: t.line,
+            right: depth * 5,
+            top: 8 + depth * 3,
+            transform: [{rotate: `${depth * 3}deg`}],
+            zIndex: cards.length - depth,
+          }]}>
+            <MomentCardImage item={item} userId={userId} refreshViewUrl={refreshViewUrl} />
           </View>
         );
       })}
@@ -383,6 +394,7 @@ export default function MomentsTab({
   const [error, setError] = useState('');
   const [cameraVisible, setCameraVisible] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<CameraType>('back');
+  const [flashMode, setFlashMode] = useState<MomentFlashMode>('off');
   const [cameraReady, setCameraReady] = useState(false);
   const [takingPhoto, setTakingPhoto] = useState(false);
   const [cameraError, setCameraError] = useState('');
@@ -418,7 +430,7 @@ export default function MomentsTab({
     try {
       const {data, error: feedError} = await supabase.rpc('list_unseen_moments', {
         p_owner_id: userId,
-        p_limit: 100,
+        p_limit: MAX_PEEK_MOMENTS,
       });
       if (feedError) throw feedError;
       const records = (data ?? []) as MomentRecord[];
@@ -1017,11 +1029,11 @@ export default function MomentsTab({
         }}
         style={styles.peekWrap}
       >
-        <MomentStack front={peekMoments[0]} back={peekMoments[1]} userId={userId}
+        <MomentStack items={peekMoments} userId={userId}
           capturing={capturing} refreshViewUrl={refreshViewUrl} />
         {peekMoments.length > 0 ? (
           <View style={[styles.peekCount, {backgroundColor: t.accent}]}>
-            <Text style={styles.peekCountText}>{peekMoments.length > 99 ? '99+' : peekMoments.length}</Text>
+            <Text style={styles.peekCountText}>{peekMoments.length}</Text>
           </View>
         ) : null}
       </Pressable>
@@ -1152,7 +1164,7 @@ export default function MomentsTab({
                   style={StyleSheet.absoluteFill}
                   active={cameraVisible}
                   facing={cameraFacing}
-                  flash="off"
+                  flash={flashMode}
                   animateShutter={false}
                   mirror={cameraFacing === 'front'}
                   onCameraReady={() => {
@@ -1176,6 +1188,29 @@ export default function MomentsTab({
                   </View>
                 ) : null}
               </View>
+            </View>
+
+            <View style={styles.cameraFlashChoices} accessibilityLabel="Camera flash">
+              {FLASH_MODES.map(mode => {
+                const disabled = !cameraReady || capturing || cameraFacing === 'front';
+                return (
+                  <Pressable
+                    key={mode.value}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Flash ${mode.label.toLowerCase()}`}
+                    accessibilityState={{selected: flashMode === mode.value, disabled}}
+                    disabled={disabled}
+                    onPress={() => setFlashMode(mode.value)}
+                    style={[
+                      styles.cameraFlashChoice,
+                      {backgroundColor: flashMode === mode.value ? t.accent : '#1A191E'},
+                      disabled && {opacity: 0.5},
+                    ]}
+                  >
+                    <Text style={styles.cameraFlashChoiceText}>{mode.label}</Text>
+                  </Pressable>
+                );
+              })}
             </View>
 
             <View style={styles.cameraControls}>
@@ -1336,10 +1371,10 @@ export default function MomentsTab({
 const styles = StyleSheet.create({
   peekWrap: {
     position: 'absolute',
-    right: -18,
+    right: -14,
     bottom: MOMENTS_PEEK_BOTTOM,
-    width: 86,
-    height: 92,
+    width: 100,
+    height: 100,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1347,9 +1382,9 @@ const styles = StyleSheet.create({
   peekCountText: {color: '#FFFFFF', fontSize: 10, fontWeight: '800'},
   peekCard: {
     position: 'absolute',
-    width: 122,
-    height: 128,
-    borderRadius: 18,
+    width: 82,
+    height: 82,
+    borderRadius: 12,
     borderWidth: 1.5,
     overflow: 'hidden',
     shadowColor: '#000000',
@@ -1358,20 +1393,7 @@ const styles = StyleSheet.create({
     shadowOffset: {width: -2, height: 4},
     elevation: 9,
   },
-  peekBackCard: {
-    right: 12,
-    top: 4,
-    transform: [{rotate: '-16deg'}],
-  },
-  peekFrontCard: {
-    right: 0,
-    top: 8,
-    transform: [{rotate: '-4deg'}],
-  },
-  peekIconSlot: {
-    paddingTop: 12,
-    paddingLeft: 12,
-  },
+  peekIconSlot: {flex: 1, alignItems: 'center', justifyContent: 'center'},
   galleryModal: {flex: 1},
   galleryPage: {flex: 1, width: '100%', maxWidth: 760, alignSelf: 'center', paddingHorizontal: 18},
   closeGalleryBtn: {width: 36, height: 36, alignItems: 'center', justifyContent: 'center'},
@@ -1403,6 +1425,9 @@ const styles = StyleSheet.create({
   cameraTopBar: {height: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
   cameraTitle: {color: '#FFFFFF', fontSize: 16, fontWeight: '700'},
   cameraStage: {flex: 1, alignItems: 'center', justifyContent: 'center'},
+  cameraFlashChoices: {flexDirection: 'row', alignSelf: 'center', gap: 8, paddingVertical: 6},
+  cameraFlashChoice: {minWidth: 56, minHeight: 34, borderRadius: 17, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#FFFFFF66'},
+  cameraFlashChoiceText: {color: '#FFFFFF', fontSize: 12, fontWeight: '700'},
   cameraPreviewFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 68, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#17151B'},
   cameraLoading: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: '#00000022'},
   cameraErrorOverlay: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 9, padding: 24, backgroundColor: '#000000'},

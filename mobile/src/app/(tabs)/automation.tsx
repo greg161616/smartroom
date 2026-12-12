@@ -203,7 +203,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const t = useTheme();
   const router = useRouter();
   const {session, background} = useAuth();
-  const {workspaceOwnerId, canAccess} = useWorkspace();
+  const {workspaceOwnerId, canAccess, switchWorkspace} = useWorkspace();
   const userId = workspaceOwnerId;
   const accountUserId = session?.user.id;
   const activityAllowed = canAccess('activity');
@@ -696,8 +696,19 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     }
   };
 
-  const openNotification = (notification: NotificationRow) => {
+  const openNotification = async (notification: NotificationRow) => {
     if (notification.data.type === 'moment_shared') {
+      const ownerId = typeof notification.data.workspaceOwnerId === 'string'
+        ? notification.data.workspaceOwnerId
+        : '';
+      if (ownerId && ownerId !== workspaceOwnerId) {
+        try {
+          await switchWorkspace(ownerId);
+        } catch (workspaceError) {
+          setError(`Could not open the Moment workspace: ${err(workspaceError)}`);
+          return;
+        }
+      }
       router.push({pathname: '/notes', params: {showMoments: '1'}} as never);
       return;
     }
@@ -1041,7 +1052,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                     if (selectionMode) {
                       toggleNotificationSelection(notification.id);
                     } else if (notification.data.path) {
-                      openNotification(notification);
+                      void openNotification(notification);
                     }
                   }}
                   style={{flex: 1, flexDirection: 'row', alignItems: 'flex-start', gap: 9}}
@@ -1095,7 +1106,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                 </View>
               </View>
               <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 7}}>
-                {notification.data.path ? <ActionButton label="Open" secondary onPress={() => openNotification(notification)} /> : null}
+                {notification.data.path ? <ActionButton label="Open" secondary onPress={() => void openNotification(notification)} /> : null}
                 <ActionButton label="Delete" secondary onPress={() => confirmDeleteNotifications([notification.id])} disabled={deletingNotifications} />
                 {!notification.read_at && notification.status === 'active'
                   ? <ActionButton label="Mark read" secondary onPress={() => void updateNotification(notification, 'read')} />

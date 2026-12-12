@@ -7,6 +7,7 @@ import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useRouter} from 'expo-router';
 import * as Notifications from 'expo-notifications';
 import {useAuth} from '../contexts/AppContext';
+import {useWorkspace} from '../contexts/WorkspaceContext';
 import {useTheme, err} from './ui';
 import {supabase} from '../lib/supabase';
 import {playNotificationSound} from '../lib/notificationSound';
@@ -39,6 +40,7 @@ export function ReminderService() {
   const t = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const {switchWorkspace} = useWorkspace();
   const [message, setMessage] = useState<PendingNotification | null>(null);
   const [serviceError, setServiceError] = useState('');
   const [pushError, setPushError] = useState<{userId: string; message: string} | null>(null);
@@ -48,8 +50,17 @@ export function ReminderService() {
   const seenRef = useRef(new Set<string>());
   const handledResponseRef = useRef('');
 
-  const openNotification = useCallback((data: Record<string, unknown> | undefined) => {
+  const openNotification = useCallback(async (data: Record<string, unknown> | undefined) => {
     if (data?.type === 'moment_shared') {
+      const ownerId = typeof data.workspaceOwnerId === 'string' ? data.workspaceOwnerId : '';
+      if (ownerId) {
+        try {
+          await switchWorkspace(ownerId);
+        } catch (workspaceError) {
+          setServiceError(`Could not open the Moment workspace: ${err(workspaceError)}`);
+          return;
+        }
+      }
       router.push({pathname: '/notes', params: {showMoments: '1'}} as never);
       return;
     }
@@ -62,13 +73,13 @@ export function ReminderService() {
       return;
     }
     router.push({pathname: '/activity', params: {section: 'notifications'}} as never);
-  }, [router]);
+  }, [router, switchWorkspace]);
 
   const handleNotificationResponse = useCallback((response: Notifications.NotificationResponse) => {
     const responseKey = `${response.notification.request.identifier}:${response.actionIdentifier}`;
     if (handledResponseRef.current === responseKey) return;
     handledResponseRef.current = responseKey;
-    openNotification(response.notification.request.content.data);
+    void openNotification(response.notification.request.content.data);
     void Notifications.clearLastNotificationResponseAsync().catch(error => {
       setServiceError(`Notification response could not be cleared: ${err(error)}`);
     });

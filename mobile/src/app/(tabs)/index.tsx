@@ -4,6 +4,7 @@ import Animated, {FadeIn, FadeInDown, ReduceMotion} from 'react-native-reanimate
 import {router} from 'expo-router';
 import {Ionicons} from '@expo/vector-icons';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {useDevice} from '../../contexts/DeviceContext';
 import {supabase} from '../../lib/supabase';
 import {Card, MotionButton, Skeleton, cardShadowStyle, cardSurfaceStyle, useTheme} from '../../components/ui';
@@ -110,6 +111,8 @@ function HomeLoadingSkeleton() {
 export default function Home() {
   const t = useTheme();
   const {isDark, theme, session} = useAuth();
+  const {canAccess} = useWorkspace();
+  const iotAllowed = canAccess('iot');
   const [profileName, setProfileName] = useState<{userId: string; name: string; error: string} | null>(null);
   const userId = session?.user.id;
   useEffect(() => {
@@ -158,8 +161,10 @@ export default function Home() {
   const title = [home.title, {color: t.text}];
   const detail = [home.detail, {color: t.muted}];
 
+  const showDashboard = !iotAllowed || deviceName !== undefined;
+
   return (
-    <Screen title={room} loadingSkeleton={<HomeLoadingSkeleton/>} header={
+    <Screen title={room} hideUnavailable={!iotAllowed} loadingSkeleton={<HomeLoadingSkeleton/>} header={
       <View style={home.header}>
         <View style={home.grow}>
           <Text accessibilityRole="header" numberOfLines={1} ellipsizeMode="tail" style={[home.room, {color: t.text}]}>
@@ -178,37 +183,41 @@ export default function Home() {
         </MotionButton>
       </View>
     }>
-      {deviceName !== undefined ? (
+      {showDashboard ? (
         <Animated.View entering={entrance} style={home.dashboard}>
           <Clock/>
-          <View style={[home.row, card]}>
-            <Ionicons name="hardware-chip-outline" color={t.accent} size={21}/>
-            <View style={home.grow}>
-              <Text style={title}>Room Controller</Text>
-              <Text style={detail}>{deviceName}</Text>
-            </View>
-            <Animated.View key={status} entering={statusEntrance} style={[home.badge, {backgroundColor: t.soft}]}>
-              <Text style={[home.badgeText, {color: online ? t.good : t.warn}]}>{status}</Text>
-            </Animated.View>
-          </View>
+          {iotAllowed && deviceName !== undefined ? (
+            <>
+              <View style={[home.row, card]}>
+                <Ionicons name="hardware-chip-outline" color={t.accent} size={21}/>
+                <View style={home.grow}>
+                  <Text style={title}>Room Controller</Text>
+                  <Text style={detail}>{deviceName}</Text>
+                </View>
+                <Animated.View key={status} entering={statusEntrance} style={[home.badge, {backgroundColor: t.soft}]}>
+                  <Text style={[home.badgeText, {color: online ? t.good : t.warn}]}>{status}</Text>
+                </Animated.View>
+              </View>
 
-          <View style={home.relayRow}>
-            <View style={home.relayList}>
-              {lights.map(({relay, isOn, pending}) => (
-                <RelayCard key={relay.id} relay={relay} isOn={isOn === true} pending={pending} online={online}
-                  disabled={disabled} control={control}/>
-              ))}
-            </View>
-            {lights.length > 0 ? (
-              <AllRelaysToggle
-                state={groupState}
-                turnAllOn={turnAllOn}
-                pending={lights.some(light => light.pending)}
-                disabled={disabled}
-                onToggle={state => control(0, state)}
-              />
-            ) : null}
-          </View>
+              <View style={home.relayRow}>
+                <View style={home.relayList}>
+                  {lights.map(({relay, isOn, pending}) => (
+                    <RelayCard key={relay.id} relay={relay} isOn={isOn === true} pending={pending} online={online}
+                      disabled={disabled} control={control}/>
+                  ))}
+                </View>
+                {lights.length > 0 ? (
+                  <AllRelaysToggle
+                    state={groupState}
+                    turnAllOn={turnAllOn}
+                    pending={lights.some(light => light.pending)}
+                    disabled={disabled}
+                    onToggle={state => control(0, state)}
+                  />
+                ) : null}
+              </View>
+            </>
+          ) : null}
 
           <View style={home.section}>
             <Text accessibilityRole="header" style={[home.heading, {color: t.muted}]}>MODULES</Text>
@@ -223,22 +232,26 @@ export default function Home() {
             </View>
           </View>
 
-          <MotionButton onPress={() => router.push({pathname: '/calendar', params: {section: 'automation'}})} style={[home.row, card]}>
-            <Ionicons name="calendar-outline" color={t.accent} size={20}/>
-            <View style={home.grow}>
-              <Text style={title}>Next schedule</Text>
-              <Text style={detail}>{next ? `${next.label} · ${kindName(next.kind)}` : 'No upcoming runs'}</Text>
-            </View>
-            {next ? <Text style={[home.time, {color: t.text}]}>{displayTime12(manilaDateTime(Date.parse(next.run_at)).slice(11))} PHT</Text> : null}
-          </MotionButton>
+          {iotAllowed && deviceName !== undefined ? (
+            <>
+              <MotionButton onPress={() => router.push({pathname: '/calendar', params: {section: 'automation'}})} style={[home.row, card]}>
+                <Ionicons name="calendar-outline" color={t.accent} size={20}/>
+                <View style={home.grow}>
+                  <Text style={title}>Next schedule</Text>
+                  <Text style={detail}>{next ? `${next.label} · ${kindName(next.kind)}` : 'No upcoming runs'}</Text>
+                </View>
+                {next ? <Text style={[home.time, {color: t.text}]}>{displayTime12(manilaDateTime(Date.parse(next.run_at)).slice(11))} PHT</Text> : null}
+              </MotionButton>
 
-          <View style={[home.row, card]}>
-            <Ionicons name="shield-checkmark-outline" color={t.good} size={19}/>
-            <View style={home.grow}>
-              <Text style={title}>Offline protection</Text>
-              <Text style={detail}>{gestureEnabled ? 'Local gestures available' : 'Local gestures are disabled'}</Text>
-            </View>
-          </View>
+              <View style={[home.row, card]}>
+                <Ionicons name="shield-checkmark-outline" color={t.good} size={19}/>
+                <View style={home.grow}>
+                  <Text style={title}>Offline protection</Text>
+                  <Text style={detail}>{gestureEnabled ? 'Local gestures available' : 'Local gestures are disabled'}</Text>
+                </View>
+              </View>
+            </>
+          ) : null}
         </Animated.View>
       ) : null}
     </Screen>

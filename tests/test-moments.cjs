@@ -17,7 +17,9 @@ const strangerId = '123e4567-e89b-42d3-a456-426614174003';
 const objectKey = `moments/${userId}/${momentId}.jpg`;
 const sharedFeedMigration = fs.readFileSync(path.join(__dirname, '../supabase/028.sql'), 'utf8');
 const momentNotificationsMigration = fs.readFileSync(path.join(__dirname, '../supabase/029.sql'), 'utf8');
+const momentEnhancementsMigration = fs.readFileSync(path.join(__dirname, '../supabase/034.sql'), 'utf8');
 const momentsTab = fs.readFileSync(path.join(__dirname, '../mobile/src/components/MomentsTab.tsx'), 'utf8');
+const momentSocial = fs.readFileSync(path.join(__dirname, '../mobile/src/components/MomentSocial.tsx'), 'utf8');
 const notesPage = fs.readFileSync(path.join(__dirname, '../mobile/src/app/(tabs)/notes.tsx'), 'utf8');
 
 assert.match(sharedFeedMigration, /add column posted_by uuid/i);
@@ -36,7 +38,23 @@ assert.match(momentNotificationsMigration, /on conflict \(owner_id, dedupe_key\)
 assert.match(momentNotificationsMigration, /created_at > now\(\) - interval '24 hours'/i);
 assert.match(momentNotificationsMigration, /when 'moment_shared' then 'moments'/i);
 assert.match(momentNotificationsMigration, /coalesce\(nullif\(trim\(p\.display_name\), ''\), 'Someone'\) \|\| ' shared a moment'/i);
+assert.match(momentEnhancementsMigration, /create or replace function public\.list_moment_author_names/i);
+assert.match(momentEnhancementsMigration, /check \(reaction in \('heart', 'haha', 'wow', 'cry', 'angry'\)\)/i);
+assert.match(momentEnhancementsMigration, /select new\.user_id as member_id/i);
+assert.doesNotMatch(momentEnhancementsMigration.match(/create or replace function public\.notify_moment_shared_members[\s\S]*?\n\$\$;/i)?.[0] ?? '', /shared_notifications_enabled/);
+assert.match(momentSocial, /list_moment_author_names/);
+assert.match(momentSocial, /emoji: '❤️'/);
+assert.match(momentSocial, /emoji: '😂'/);
+assert.match(momentSocial, /emoji: '😮'/);
+assert.match(momentSocial, /emoji: '😢'/);
+assert.match(momentSocial, /emoji: '😡'/);
 assert.match(momentsTab, /PEEK_DURATION_MS = 24 \* 60 \* 60 \* 1000/);
+assert.match(momentsTab, /MAX_PEEK_MOMENTS = 5/);
+assert.match(momentsTab, /p_limit: MAX_PEEK_MOMENTS/);
+assert.match(momentsTab, /flashMode, setFlashMode.*'off'/);
+assert.match(momentsTab, /flash=\{flashMode\}/);
+assert.match(momentsTab, /value: 'auto', label: 'Auto'/);
+assert.match(momentsTab, /value: 'on', label: 'On'/);
 assert.match(momentsTab, /timestamp \+ PEEK_DURATION_MS > now/);
 assert.match(momentsTab, /if \(peekMoments\.length === 0\)\s*\{\s*void openCamera\(\)/);
 assert.match(momentsTab, /setPeekMoments\(updateViewUrl\)/);
@@ -50,6 +68,8 @@ assert.doesNotMatch(cameraCapture, /setCameraVisible\(false\)/, 'capturing a mom
 assert.match(notesPage, /if \(visibleMomentPreviews\.length === 0\)\s*\{\s*setCameraTrigger/);
 assert.match(notesPage, /onError=\{\(\) => onImageError\(item\)\}/);
 assert.match(notesPage, /refreshMomentPreviewUrl/);
+assert.match(notesPage, /previews\.slice\(0, 5\)/);
+assert.match(notesPage, /\.limit\(5\)/);
 
 globalThis.Deno = {
   env: {

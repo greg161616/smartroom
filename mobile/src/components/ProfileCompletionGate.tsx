@@ -1,5 +1,7 @@
 import React, {useEffect, useState} from 'react';
-import {Pressable, ScrollView, Text, TextInput, View} from 'react-native';
+import {Modal, Platform, Pressable, ScrollView, Text, View} from 'react-native';
+import DateTimePicker, {DateTimePickerAndroid} from '@react-native-community/datetimepicker';
+import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {supabase} from '../lib/supabase';
 import {isCompleteProfile, isValidBirthday, PROFILE_GENDERS, type ProfileDetails, type ProfileGender} from '../lib/profile';
@@ -13,6 +15,23 @@ type ProfileStatus = 'loading' | 'ready' | 'error';
 
 function getProfileGender(value: string | null | undefined): ProfileGender | null {
   return PROFILE_GENDERS.find(option => option.value === value)?.value ?? null;
+}
+
+function dateFromBirthday(value: string) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return new Date();
+  const [year, month, day] = match.slice(1).map(Number);
+  const date = new Date(year, month - 1, day, 12);
+  return date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+    ? date
+    : new Date();
+}
+
+function birthdayFromDate(date: Date) {
+  const year = String(date.getFullYear()).padStart(4, '0');
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
 export function ProfileCompletionGate({children}: Props) {
@@ -106,11 +125,40 @@ function ProfileForm({
   const {background} = useAuth();
   const [name, setName] = useState(initialProfile?.display_name ?? '');
   const [birthday, setBirthday] = useState(initialProfile?.birthday ?? '');
+  const [birthdayDraft, setBirthdayDraft] = useState(() => dateFromBirthday(initialProfile?.birthday ?? ''));
+  const [birthdayPickerVisible, setBirthdayPickerVisible] = useState(false);
   const [gender, setGender] = useState<ProfileGender | null>(getProfileGender(initialProfile?.gender));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const nameIsValid = name.trim().length > 0 && name.trim().length <= 80;
   const birthdayIsValid = isValidBirthday(birthday);
+
+  const openBirthdayPicker = () => {
+    if (busy) return;
+    if (Platform.OS === 'android') {
+      try {
+        const maximumDate = new Date();
+        maximumDate.setHours(23, 59, 59, 999);
+        DateTimePickerAndroid.open({
+          mode: 'date',
+          display: 'calendar',
+          value: dateFromBirthday(birthday),
+          minimumDate: new Date(1900, 0, 1),
+          maximumDate,
+          onChange: (event, selectedDate) => {
+            if (event.type === 'set' && selectedDate) setBirthday(birthdayFromDate(selectedDate));
+          },
+          onError: () => setError('The birthday picker could not be opened. Please try again.'),
+        });
+      } catch {
+        setError('The birthday picker could not be opened. Please try again.');
+      }
+      return;
+    }
+    setError('');
+    setBirthdayDraft(dateFromBirthday(birthday));
+    setBirthdayPickerVisible(true);
+  };
 
   const save = async () => {
     if (!nameIsValid || !birthdayIsValid || !gender) {
@@ -159,18 +207,53 @@ function ProfileForm({
             editable={!busy}
           />
           <View style={{gap: 6}}>
-            <Txt muted>Birthday (YYYY-MM-DD)</Txt>
-            <TextInput
-              accessibilityLabel="Birthday in year-month-day format"
-              value={birthday}
-              onChangeText={setBirthday}
-              placeholder="YYYY-MM-DD"
-              placeholderTextColor={t.muted}
-              selectionColor={t.accent}
-              maxLength={10}
-              editable={!busy}
-              style={[styles.field, {color: t.text, backgroundColor: t.soft, borderColor: t.line}]}
-            />
+            <Txt muted>Birthday (year, month and day)</Txt>
+            {Platform.OS === 'web' ? (
+              <input
+                type="date"
+                aria-label="Select birthday year, month and day"
+                value={birthday}
+                min="1900-01-01"
+                max={birthdayFromDate(new Date())}
+                disabled={busy}
+                onChange={event => setBirthday(event.currentTarget.value)}
+                style={{
+                  boxSizing: 'border-box',
+                  width: '100%',
+                  minHeight: 48,
+                  padding: 12,
+                  color: t.text,
+                  backgroundColor: t.soft,
+                  border: `1px solid ${t.line}`,
+                  borderRadius: 11,
+                  fontSize: 16,
+                }}
+              />
+            ) : (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Select birthday, ${birthday || 'year, month and day'}`}
+                disabled={busy}
+                onPress={openBirthdayPicker}
+                style={{
+                  minHeight: 48,
+                  paddingHorizontal: 12,
+                  borderWidth: 1,
+                  borderColor: t.line,
+                  borderRadius: 11,
+                  backgroundColor: t.soft,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  opacity: busy ? 0.6 : 1,
+                }}
+              >
+                <Text style={{color: birthday ? t.text : t.muted}}>
+                  {birthday || 'Choose year, month and day'}
+                </Text>
+                <Ionicons name="calendar-outline" size={20} color={t.accent} />
+              </Pressable>
+            )}
           </View>
           <View style={{gap: 8}}>
             <Txt muted>Gender</Txt>
@@ -219,6 +302,41 @@ function ProfileForm({
           />
         </Card>
       </ScrollView>
+      {Platform.OS === 'ios' ? (
+        <Modal
+          visible={birthdayPickerVisible}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setBirthdayPickerVisible(false)}
+        >
+          <View style={{flex: 1, justifyContent: 'flex-end', backgroundColor: '#00000066'}}>
+            <View style={{backgroundColor: t.card, paddingHorizontal: 18, paddingTop: 16, paddingBottom: 28}}>
+              <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+                <Pressable accessibilityRole="button" onPress={() => setBirthdayPickerVisible(false)}>
+                  <Text style={{color: t.muted, fontWeight: '600'}}>Cancel</Text>
+                </Pressable>
+                <Txt>Birthday</Txt>
+                <Pressable accessibilityRole="button" onPress={() => {
+                  setBirthday(birthdayFromDate(birthdayDraft));
+                  setBirthdayPickerVisible(false);
+                }}>
+                  <Text style={{color: t.accent, fontWeight: '700'}}>Done</Text>
+                </Pressable>
+              </View>
+              <DateTimePicker
+                value={birthdayDraft}
+                mode="date"
+                display="spinner"
+                minimumDate={new Date(1900, 0, 1)}
+                maximumDate={new Date()}
+                onChange={(_, selectedDate) => {
+                  if (selectedDate) setBirthdayDraft(selectedDate);
+                }}
+              />
+            </View>
+          </View>
+        </Modal>
+      ) : null}
     </SafeAreaView>
   );
 }

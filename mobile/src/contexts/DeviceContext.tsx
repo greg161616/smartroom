@@ -111,9 +111,9 @@ function useController(){
  const visibleData=workspaceAvailable?data:null;
  const visibleLive=useMemo<LiveState>(()=>workspaceAvailable?live:{
   connection:'paused',
-  error:workspaceOwnerId?'IoT access is not enabled for this workspace.':'',
+  error:'',
   loading:false,
- },[workspaceAvailable,workspaceOwnerId,live]);
+ },[workspaceAvailable,live]);
  const cloudReady=visibleLive.connection==='live'&&!visibleLive.error;
  const online=cloudReady&&isDeviceOnline(visibleData?.device.last_seen,now);
  const control=useCallback((channel:number,state:boolean)=>{

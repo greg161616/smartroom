@@ -1020,12 +1020,6 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
             </>
           ) : null}
 
-          {section === 'automation' && !iotAllowed ? (
-            <Card>
-              <Text style={[styles.cardTitle, {color: t.text}]}>IoT access is disabled</Text>
-              <Text style={[styles.mutedText, {color: t.muted}]}>Ask the workspace owner to enable IoT access for your account.</Text>
-            </Card>
-          ) : null}
           {section === 'automation' && iotAllowed ? (
             deviceData ? (
               <>

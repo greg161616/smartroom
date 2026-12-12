@@ -4,19 +4,20 @@ import {Ionicons} from '@expo/vector-icons';
 import {supabase} from '../lib/supabase';
 import {useTheme} from './ui';
 
-type ReactionKey = 'like' | 'love' | 'laugh' | 'wow' | 'sad';
+type ReactionKey = 'heart' | 'haha' | 'wow' | 'cry' | 'angry';
 type MomentReaction = {user_id: string; reaction: ReactionKey};
 type MomentComment = {id: string; author_id: string | null; body: string; created_at: string};
 
-const REACTIONS: {key: ReactionKey; label: string; icon: keyof typeof Ionicons.glyphMap}[] = [
-  {key: 'like', label: 'Like', icon: 'thumbs-up-outline'},
-  {key: 'love', label: 'Love', icon: 'heart-outline'},
-  {key: 'laugh', label: 'Haha', icon: 'happy-outline'},
-  {key: 'wow', label: 'Wow', icon: 'eye-outline'},
-  {key: 'sad', label: 'Sad', icon: 'sad-outline'},
+const REACTIONS: {key: ReactionKey; label: string; emoji: string}[] = [
+  {key: 'heart', label: 'Heart', emoji: '❤️'},
+  {key: 'haha', label: 'Haha', emoji: '😂'},
+  {key: 'wow', label: 'Wow', emoji: '😮'},
+  {key: 'cry', label: 'Cry', emoji: '😢'},
+  {key: 'angry', label: 'Angry', emoji: '😡'},
 ];
 
-function authorLabel(authorId: string | null, viewerId: string, ownerId: string) {
+function authorLabel(authorId: string | null, viewerId: string, ownerId: string, displayName = '') {
+  if (displayName.trim()) return displayName.trim();
   if (!authorId) return 'Former member';
   if (authorId === viewerId) return 'You';
   if (authorId === ownerId) return 'Workspace owner';
@@ -43,7 +44,13 @@ export default function MomentSocial({
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const poster = authorLabel(postedBy, viewerId, ownerId);
+  const [postedByName, setPostedByName] = useState<{authorId: string; name: string} | null>(null);
+  const poster = authorLabel(
+    postedBy,
+    viewerId,
+    ownerId,
+    postedByName?.authorId === postedBy ? postedByName.name : '',
+  );
 
   const refresh = useCallback(async () => {
     const [commentResult, reactionResult] = await Promise.all([
@@ -92,6 +99,23 @@ export default function MomentSocial({
       void supabase.removeChannel(channel);
     };
   }, [momentId, refresh]);
+
+  useEffect(() => {
+    let active = true;
+    if (!postedBy) return () => { active = false; };
+    void (async () => {
+      const {data, error: nameError} = await supabase.rpc('list_moment_author_names', {
+        p_owner_id: ownerId,
+        p_member_ids: [postedBy],
+      });
+      if (nameError) throw nameError;
+      const author = (data ?? []).find((item: {member_id: string; display_name: string}) => item.member_id === postedBy);
+      if (active) setPostedByName({authorId: postedBy, name: author?.display_name.trim() ?? ''});
+    })().catch(nameError => {
+      if (active) setError(`Could not load the poster name: ${nameError instanceof Error ? nameError.message : String(nameError)}`);
+    });
+    return () => { active = false; };
+  }, [ownerId, postedBy]);
 
   const toggleReaction = async (reaction: ReactionKey) => {
     if (busy) return;
@@ -162,7 +186,7 @@ export default function MomentSocial({
                 backgroundColor: selected ? `${t.accent}55` : '#00000044',
               }}
             >
-              <Ionicons name={item.icon} size={15} color="#FFFFFF" />
+              <Text style={{fontSize: 15}}>{item.emoji}</Text>
               <Text style={{color: '#FFFFFF', fontSize: 11}}>{count || ''}</Text>
             </Pressable>
           );

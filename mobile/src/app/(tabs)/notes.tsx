@@ -63,7 +63,7 @@ function MomentPeekButton({previews, onPress, onImageError}: {
   onImageError: (preview: MomentPreview) => void;
 }) {
   const t = useTheme();
-  const cards = previews.slice(0, 2);
+  const cards = previews.slice(0, 5);
   return (
     <Pressable
       accessibilityRole="button"
@@ -74,24 +74,19 @@ function MomentPeekButton({previews, onPress, onImageError}: {
       <View style={styles.peekStack}>
         {cards.length === 0 ? (
           <>
-            {[1, 0].map((offset) => (
-              <View
-                key={`empty-${offset}`}
-                style={[
-                  styles.peekCard,
-                  {
-                    backgroundColor: t.soft,
-                    borderColor: t.line,
-                    right: offset * 10,
-                    top: offset * 4,
-                    transform: [{rotate: `${offset * 6}deg`}],
-                    zIndex: 2 - offset,
-                  },
-                ]}
-              >
-                {offset === 0 ? <Ionicons name="images-outline" size={20} color={t.muted} /> : null}
-              </View>
-            ))}
+            <View
+              style={[
+                styles.peekCard,
+                {
+                  backgroundColor: t.soft,
+                  borderColor: t.line,
+                  right: 0,
+                  top: 0,
+                },
+              ]}
+            >
+              <Ionicons name="images-outline" size={20} color={t.muted} />
+            </View>
           </>
         ) : (
           [...cards].reverse().map((item, index, arr) => {
@@ -104,9 +99,9 @@ function MomentPeekButton({previews, onPress, onImageError}: {
                   {
                     backgroundColor: t.card,
                     borderColor: withAlpha(t.line, 0.9),
-                    right: offset * 10,
-                    top: offset * 4,
-                    transform: [{rotate: `${offset * 6}deg`}],
+                    right: offset * 5,
+                    top: offset * 3,
+                    transform: [{rotate: `${offset * 3}deg`}],
                     zIndex: index + 1,
                     shadowColor: '#000',
                     shadowOpacity: 0.18,
@@ -292,7 +287,7 @@ export default function NotesPage() {
         .select('id,object_key')
         .eq('user_id', owner)
         .order('captured_at', {ascending: false})
-        .limit(2);
+        .limit(5);
       if (error) throw error;
       const records = (data ?? []) as {id: string; object_key: string}[];
       if (!records.length || !active) return [];
@@ -709,9 +704,9 @@ const styles = StyleSheet.create({
   heading: {fontSize: 30, fontWeight: '800'},
   headerActions: {flexDirection: 'row', alignItems: 'center', gap: 8},
   galleryButton: {width: 44, height: 44, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center'},
-  peekButton: {width: 84, height: 60, alignItems: 'flex-end', justifyContent: 'center', marginRight: -4},
-  peekStack: {width: 76, height: 56, position: 'relative'},
-  peekCard: {position: 'absolute', width: 42, height: 52, borderRadius: 10, borderWidth: 1.5, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
+  peekButton: {width: 94, height: 74, alignItems: 'flex-end', justifyContent: 'center', marginRight: -4},
+  peekStack: {width: 82, height: 66, position: 'relative'},
+  peekCard: {position: 'absolute', width: 48, height: 48, borderRadius: 10, borderWidth: 1.5, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
   peekCardFront: {right: 0, top: 0},
   peekOverlay: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.18)', alignItems: 'center', justifyContent: 'center'},
   addButton: {minHeight: 44, paddingHorizontal: 14, borderRadius: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6},

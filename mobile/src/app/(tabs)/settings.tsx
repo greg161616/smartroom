@@ -3,6 +3,7 @@ import {Alert, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, Vi
 import {Ionicons} from '@expo/vector-icons';
 import {useDevice} from '../../contexts/DeviceContext';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import * as ImagePicker from 'expo-image-picker';
 import * as Notifications from 'expo-notifications';
 import {File,Paths} from 'expo-file-system';
@@ -67,6 +68,8 @@ export default function Settings() {
   const unavailable = useDevice(s => s.busy || !s.cloudReady);
   const loading = useDevice(s => s.loading);
   const mutate = useDevice(s => s.mutate);
+  const {canAccess} = useWorkspace();
+  const iotAllowed = canAccess('iot');
   const {session, isDark, theme, background, setBackground, clockMode, clockModeReady, setClockMode} = useAuth();
   const {
     enabled: updatesEnabled,
@@ -253,6 +256,10 @@ export default function Settings() {
       ) : null}
         </>
       ) : null}
+      {settingsPage === 'iot' && !iotAllowed ? <Card>
+        <Txt>IoT access is disabled</Txt>
+        <Txt muted>Ask the workspace owner to enable IoT access for your account.</Txt>
+      </Card> : null}
       {settingsPage === 'iot' && room && relays && settings ? (
         <>
           <NameEditor
