@@ -31,7 +31,7 @@ export function StartupSkeleton(){
  </View></View>;
 }
 
-export function Screen({title,header,children}:{title:string;header?:React.ReactNode;children:React.ReactNode}){
+export function Screen({title,header,loadingSkeleton,children}:{title:string;header?:React.ReactNode;loadingSkeleton?:React.ReactNode;children:React.ReactNode}){
  const t=useTheme();
  const {background}=useAuth();
  const hasData=useDevice(s=>s.data!==null);
@@ -48,7 +48,7 @@ export function Screen({title,header,children}:{title:string;header?:React.React
    refreshControl={<RefreshControl refreshing={loading} onRefresh={()=>void load()} enabled={!busy} tintColor={t.accent} colors={[t.accent]} progressBackgroundColor={t.card}/>}>
    {error?<Card><Txt color={t.bad}>{error}</Txt><Txt muted>Last reported data may be outdated. Reconnecting automatically; pull down to retry.</Txt></Card>:null}
    {hasData&&connection!=='live'&&!error?<Txt muted>Restoring live connection and checking missed changes…</Txt>:null}
-   {!hasData&&!error?(loading?<LoadingSkeleton/>:<Txt muted>Room unavailable. Pull down to refresh.</Txt>):null}
+   {!hasData&&!error?(loading?(loadingSkeleton??<LoadingSkeleton/>):<Txt muted>Room unavailable. Pull down to refresh.</Txt>):null}
    {children}
   </ScrollView>
  </SafeAreaView>;

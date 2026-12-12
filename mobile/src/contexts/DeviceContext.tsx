@@ -1,19 +1,39 @@
 import React,{useCallback,useContext,useEffect,useLayoutEffect,useMemo,useRef,useState,useSyncExternalStore,createContext} from 'react';
 import {Alert,AppState} from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as api from '../lib/api';
 import type {Snapshot} from '../lib/api';
 import {supabase} from '../lib/supabase';
 import {createLiveSync,type LiveState} from '../lib/liveSync';
 import {isDeviceOnline,nextDeadline,SECTIONS,type RefreshSection} from '../lib/liveModel';
 import {err} from '../components/ui';
+import {useAuth} from './AppContext';
 let channelSequence=0;
 export type Mutate=(fn:()=>Promise<unknown>,sections?:readonly RefreshSection[])=>Promise<void>;
+
+function isObject(value:unknown):value is Record<string,unknown>{
+ return typeof value==='object'&&value!==null&&!Array.isArray(value);
+}
+function isCachedSnapshot(value:unknown):value is Snapshot{
+ if(!isObject(value)||!isObject(value.room)||!isObject(value.device)||!isObject(value.settings))return false;
+ const hasRows=(rows:unknown)=>Array.isArray(rows)&&rows.every(row=>isObject(row)&&typeof row.id==='string');
+ return typeof value.room.id==='string'&&typeof value.room.name==='string'
+  &&typeof value.device.id==='string'&&typeof value.device.name==='string'
+  &&typeof value.settings.device_id==='string'
+  &&hasRows(value.relays)&&hasRows(value.logs)&&hasRows(value.commands)&&hasRows(value.schedules);
+}
+
 function useController(){
+ const {session}=useAuth();
  const [data,setData]=useState<Snapshot|null>(null);
  const [live,setLive]=useState<LiveState>({connection:'connecting',error:'',loading:true});
  const [busy,setBusy]=useState(false),[now,setNow]=useState(Date.now);
  const dataRef=useRef<Snapshot|null>(null),runtime=useRef<ReturnType<typeof createLiveSync>|null>(null),write=useRef(false);
+ const userId=session?.user.id;
+ const cacheKey=userId?`smartroom-device-snapshot-v1:${userId}`:null;
  useEffect(()=>{
+  let alive=true,appActive=(AppState.currentState??'active')==='active',hydrated=false,cacheErrorShown=false;
+  let cacheWrites=Promise.resolve();
   const manager=createLiveSync({
    discover:api.discover,fetchLive:api.fetchLive,fetchRoom:api.fetchRoom,fetchParts:api.fetchParts,
    subscribe(id,onSignal,onStatus){
@@ -25,15 +45,43 @@ function useController(){
      .subscribe(status=>onStatus(status));
     return ()=>{void supabase.removeChannel(channel).catch(()=>{});};
    },
-   onSnapshot(snapshot){dataRef.current=snapshot;setData(snapshot);},
+   onSnapshot(snapshot){
+    dataRef.current=snapshot;setData(snapshot);
+    if(cacheKey){
+     cacheWrites=cacheWrites.then(()=>snapshot
+      ?AsyncStorage.setItem(cacheKey,JSON.stringify(snapshot))
+      :AsyncStorage.removeItem(cacheKey)).catch(error=>{
+       if(!cacheErrorShown){cacheErrorShown=true;Alert.alert('Offline data cache',err(error));}
+      });
+    }
+   },
    onState:setLive,
   });
   runtime.current=manager;
-  const onAppState=(state:string)=>{setNow(Date.now());if(state==='active')manager.start();else manager.pause();};
-  onAppState(AppState.currentState??'active');
+  const onAppState=(state:string)=>{
+   setNow(Date.now());
+   appActive=state==='active';
+   if(!hydrated)return;
+   if(appActive)manager.start();else manager.pause();
+  };
   const app=AppState.addEventListener('change',onAppState);
-  return()=>{app.remove();runtime.current=null;manager.dispose();};
- },[]);
+  void (async()=>{
+   if(cacheKey){
+    try{
+     const raw=await AsyncStorage.getItem(cacheKey);
+     if(raw){
+      const cached:unknown=JSON.parse(raw);
+      if(!isCachedSnapshot(cached))throw Error('The saved room snapshot is invalid.');
+      if(alive){dataRef.current=cached;setData(cached);}
+     }
+    }catch(error){if(alive)Alert.alert('Offline data cache',err(error));}
+   }
+   if(!alive)return;
+   hydrated=true;
+   if(appActive)manager.start();else manager.pause();
+  })();
+  return()=>{alive=false;app.remove();runtime.current=null;manager.dispose();};
+ },[cacheKey]);
  // Deadline updates are local. No periodic REST request or global one-second clock.
  useEffect(()=>{
   if(live.connection==='paused')return;

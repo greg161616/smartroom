@@ -5,6 +5,7 @@ import {Stack} from 'expo-router';
 import {StatusBar} from 'expo-status-bar';
 import {AppProvider,useAuth} from '../contexts/AppContext';
 import {AppUpdateProvider} from '../components/AppUpdateProvider';
+import {NetworkStatusBanner} from '../components/NetworkStatusBanner';
 import {useTheme} from '../components/ui';
-function Root(){const {isDark,background}=useAuth();const t=useTheme();const stack=<Stack screenOptions={{headerShown:false,contentStyle:{backgroundColor:background?.kind==='image'?'transparent':t.bg}}}/>;return <><StatusBar style={isDark?'light':'dark'}/>{background?.kind==='image'?<View style={{flex:1}}><Image source={{uri:background.uri}} resizeMode="cover" style={StyleSheet.absoluteFill}/><View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:isDark?'rgba(0,0,0,0.32)':'rgba(255,255,255,0.28)'}]}/>{stack}</View>:stack}</>;}
+function Root(){const {isDark,background}=useAuth();const t=useTheme();const stack=<Stack screenOptions={{headerShown:false,contentStyle:{backgroundColor:background?.kind==='image'?'transparent':t.bg}}}/>;return <><StatusBar style={isDark?'light':'dark'}/><NetworkStatusBanner/>{background?.kind==='image'?<View style={{flex:1}}><Image source={{uri:background.uri}} resizeMode="cover" style={StyleSheet.absoluteFill}/><View pointerEvents="none" style={[StyleSheet.absoluteFill,{backgroundColor:isDark?'rgba(0,0,0,0.32)':'rgba(255,255,255,0.28)'}]}/>{stack}</View>:stack}</>;}
 export default function Layout(){return <GestureHandlerRootView style={{flex:1}}><AppProvider><AppUpdateProvider><Root/></AppUpdateProvider></AppProvider></GestureHandlerRootView>}

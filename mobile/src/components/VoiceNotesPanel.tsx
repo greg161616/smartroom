@@ -147,6 +147,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
   const syncing = useRef(new Set<string>());
   const activePlayerId = useRef<string | null>(null);
   const mounted = useRef(true);
+  const onlineRef = useRef(false);
   const audioMimeType = Platform.OS === 'web' ? 'audio/webm' : 'audio/mp4';
   const audioExtension = Platform.OS === 'web' ? 'webm' : 'm4a';
 
@@ -311,32 +312,52 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
   useEffect(() => {
     mounted.current = true;
     let active = true;
-    Promise.all([loadPendingVoiceNotes(userId), refreshRecords()])
-      .then(([items]) => {
+    let networkInitialized = false;
+    const handleNetworkState = (state: Network.NetworkState) => {
+      const connected = state.isConnected === true && state.isInternetReachable !== false;
+      const reconnected = networkInitialized && !onlineRef.current && connected;
+      onlineRef.current = connected;
+      setOnline(connected);
+      if (reconnected) {
+        setPending(current => current.map(item => item.status === 'failed' && item.localUri
+          ? {...item, status: 'queued', error: undefined}
+          : item));
+        void refreshRecords().catch(error => {
+          if (active) setScreenError(`Could not refresh voice notes after reconnecting: ${err(error)}`);
+        });
+      }
+    };
+    const initialize = async () => {
+      const localQueue = loadPendingVoiceNotes(userId).then(items => {
         if (active) setPending(items);
-      })
-      .catch(error => {
-        if (active) setScreenError(err(error));
-      })
-      .finally(() => {
+      }).catch(error => {
+        if (active) setScreenError(`Could not load saved offline voice notes: ${err(error)}`);
+      }).finally(() => {
         if (active) setLoading(false);
       });
-    void Network.getNetworkStateAsync().then(state => {
-      if (active) setOnline(state.isConnected === true && state.isInternetReachable !== false);
-    }).catch(error => {
-      if (active) setScreenError(`Could not check network status: ${err(error)}`);
-    });
-    const subscription = Network.addNetworkStateListener(state => {
-      const connected = state.isConnected === true && state.isInternetReachable !== false;
-      setOnline(previous => {
-        if (!previous && connected) {
-          setPending(current => current.map(item => item.status === 'failed' && item.localUri
-            ? {...item, status: 'queued', error: undefined}
-            : item));
+      void localQueue;
+      try {
+        const state = await Network.getNetworkStateAsync();
+        if (!active) return;
+        const connected = state.isConnected === true && state.isInternetReachable !== false;
+        onlineRef.current = connected;
+        setOnline(connected);
+        networkInitialized = true;
+        if (connected) {
+          try {
+            await refreshRecords();
+          } catch (error) {
+            if (active) setScreenError(`Could not load cloud voice notes: ${err(error)}`);
+          }
         }
-        return connected;
-      });
+      } catch (error) {
+        if (active) setScreenError(`Could not check network status: ${err(error)}`);
+      }
+    };
+    const subscription = Network.addNetworkStateListener(state => {
+      handleNetworkState(state);
     });
+    void initialize();
     return () => {
       active = false;
       mounted.current = false;

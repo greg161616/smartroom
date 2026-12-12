@@ -28,8 +28,8 @@ function PageContent({initialSection}: {initialSection: ActivitySection}) {
    </View>
    <View style={{flexDirection:'row',gap:8}}>
     {([
-     ['device','Device activity'],
      ['notifications','Notifications & reminders'],
+     ['device','Device activity'],
     ] as const).map(([id,label])=>{
      const active=section===id;
      return <Pressable key={id} accessibilityRole="tab" accessibilityState={{selected:active}} onPress={()=>setSection(id)}
