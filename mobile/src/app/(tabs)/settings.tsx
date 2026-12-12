@@ -72,11 +72,7 @@ export default function Settings() {
   const iotAllowed = canAccess('iot');
   const {session, isDark, theme, background, setBackground, clockMode, clockModeReady, setClockMode} = useAuth();
   const {
-    enabled: updatesEnabled,
-    status: updateStatus,
-    installing: updateInstalling,
     error: updateError,
-    installUpdate,
     nativeRelease,
     nativeReleaseError,
     downloadingNativeRelease,
@@ -238,20 +234,9 @@ export default function Settings() {
           <Txt muted>{nativeReleaseError}</Txt>
         </Card>
       ) : null}
-      {updatesEnabled && updateStatus === 'available' ? (
+      {updateError ? (
         <Card>
-          <View style={styles.row}>
-            <View style={{flex: 1, gap: 4}}>
-              <Txt>Update available</Txt>
-              <Txt muted>A new SmartRoom version is ready to install.</Txt>
-            </View>
-            <Button
-              label={updateInstalling ? 'Updating…' : 'Update'}
-              disabled={updateInstalling}
-              onPress={() => void installUpdate()}
-            />
-          </View>
-          {updateError ? <Text style={{color: t.bad, fontSize: 12}}>{updateError}</Text> : null}
+          <Txt muted>{updateError}</Txt>
         </Card>
       ) : null}
         </>

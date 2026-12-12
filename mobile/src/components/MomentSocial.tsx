@@ -1,14 +1,14 @@
 import React, {useCallback, useEffect, useState} from 'react';
-import {ActivityIndicator, Pressable, ScrollView, Text, TextInput, View} from 'react-native';
+import {ActivityIndicator, Pressable, Text, TextInput, View} from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
 import {supabase} from '../lib/supabase';
 import {useTheme} from './ui';
 
-type ReactionKey = 'heart' | 'haha' | 'wow' | 'cry' | 'angry';
+export type ReactionKey = 'heart' | 'haha' | 'wow' | 'cry' | 'angry';
 type MomentReaction = {user_id: string; reaction: ReactionKey};
-type MomentComment = {id: string; author_id: string | null; body: string; created_at: string};
-
-const REACTIONS: {key: ReactionKey; label: string; emoji: string}[] = [
+type MomentComment = {id: string; author_id: string | null; author_name?: string; body: string; created_at: string};
+export type MomentReactionSummary = {key: ReactionKey; emoji: string; count: number};
+export const MOMENT_REACTIONS: {key: ReactionKey; label: string; emoji: string}[] = [
   {key: 'heart', label: 'Heart', emoji: '❤️'},
   {key: 'haha', label: 'Haha', emoji: '😂'},
   {key: 'wow', label: 'Wow', emoji: '😮'},
@@ -24,34 +24,48 @@ function authorLabel(authorId: string | null, viewerId: string, ownerId: string,
   return 'Household member';
 }
 
+export async function toggleMomentReaction(momentId: string, viewerId: string, reaction: ReactionKey) {
+  const {data: currentReaction, error: currentError} = await supabase.from('moment_reactions')
+    .select('reaction')
+    .eq('moment_id', momentId)
+    .eq('user_id', viewerId)
+    .maybeSingle();
+  if (currentError) throw currentError;
+  const current = currentReaction as Pick<MomentReaction, 'reaction'> | null;
+  const result = current?.reaction === reaction
+    ? await supabase.from('moment_reactions').delete().eq('moment_id', momentId).eq('user_id', viewerId)
+    : await supabase.from('moment_reactions').upsert(
+      {moment_id: momentId, user_id: viewerId, reaction},
+      {onConflict: 'moment_id,user_id'},
+    );
+  if (result.error) throw result.error;
+}
+
+type Props = {
+  momentId: string;
+  viewerId: string;
+  ownerId: string;
+  postedBy: string | null;
+  caption: string;
+  onReactionSummary: (summary: MomentReactionSummary[]) => void;
+  onPosterName: (name: string) => void;
+};
+
 export default function MomentSocial({
   momentId,
   viewerId,
   ownerId,
   postedBy,
   caption,
-}: {
-  momentId: string;
-  viewerId: string;
-  ownerId: string;
-  postedBy: string | null;
-  caption: string;
-}) {
+  onReactionSummary,
+  onPosterName,
+}: Props) {
   const t = useTheme();
   const [comments, setComments] = useState<MomentComment[]>([]);
-  const [reactions, setReactions] = useState<MomentReaction[]>([]);
   const [draft, setDraft] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const [postedByName, setPostedByName] = useState<{authorId: string; name: string} | null>(null);
-  const poster = authorLabel(
-    postedBy,
-    viewerId,
-    ownerId,
-    postedByName?.authorId === postedBy ? postedByName.name : '',
-  );
-
   const refresh = useCallback(async () => {
     const [commentResult, reactionResult] = await Promise.all([
       supabase.from('moment_comments')
@@ -65,9 +79,38 @@ export default function MomentSocial({
     ]);
     if (commentResult.error) throw commentResult.error;
     if (reactionResult.error) throw reactionResult.error;
-    setComments(((commentResult.data ?? []) as MomentComment[]).reverse());
-    setReactions((reactionResult.data ?? []) as MomentReaction[]);
-  }, [momentId]);
+    const nextComments = ((commentResult.data ?? []) as MomentComment[]).reverse();
+    const memberIds = [...new Set([
+      postedBy,
+      ...nextComments.map(comment => comment.author_id),
+    ].filter((memberId): memberId is string => Boolean(memberId)))];
+    const {data: memberNames, error: nameError} = memberIds.length
+      ? await supabase.rpc('list_moment_member_names', {
+        p_owner_id: ownerId,
+        p_member_ids: memberIds,
+      })
+      : {data: [], error: null};
+    if (nameError) throw nameError;
+    const names = new Map<string, string>(
+      (memberNames ?? []).map((member: {member_id: string; display_name: string}): [string, string] => [
+        member.member_id,
+        member.display_name,
+      ]),
+    );
+    setComments(nextComments.map(comment => ({
+      ...comment,
+      author_name: names.get(comment.author_id ?? '') ?? '',
+    })));
+    const nextReactions = (reactionResult.data ?? []) as MomentReaction[];
+    const reactionCounts = new Map<ReactionKey, number>();
+    nextReactions.forEach(item => reactionCounts.set(item.reaction, (reactionCounts.get(item.reaction) ?? 0) + 1));
+    onReactionSummary(MOMENT_REACTIONS
+      .map(item => ({key: item.key, emoji: item.emoji, count: reactionCounts.get(item.key) ?? 0}))
+      .filter(item => item.count > 0)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 3));
+    onPosterName(authorLabel(postedBy, viewerId, ownerId, names.get(postedBy ?? '') ?? ''));
+  }, [momentId, onPosterName, onReactionSummary, ownerId, postedBy, viewerId]);
 
   useEffect(() => {
     let active = true;
@@ -100,44 +143,6 @@ export default function MomentSocial({
     };
   }, [momentId, refresh]);
 
-  useEffect(() => {
-    let active = true;
-    if (!postedBy) return () => { active = false; };
-    void (async () => {
-      const {data, error: nameError} = await supabase.rpc('list_moment_author_names', {
-        p_owner_id: ownerId,
-        p_member_ids: [postedBy],
-      });
-      if (nameError) throw nameError;
-      const author = (data ?? []).find((item: {member_id: string; display_name: string}) => item.member_id === postedBy);
-      if (active) setPostedByName({authorId: postedBy, name: author?.display_name.trim() ?? ''});
-    })().catch(nameError => {
-      if (active) setError(`Could not load the poster name: ${nameError instanceof Error ? nameError.message : String(nameError)}`);
-    });
-    return () => { active = false; };
-  }, [ownerId, postedBy]);
-
-  const toggleReaction = async (reaction: ReactionKey) => {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      const current = reactions.find(item => item.user_id === viewerId);
-      const result = current?.reaction === reaction
-        ? await supabase.from('moment_reactions').delete().eq('moment_id', momentId).eq('user_id', viewerId)
-        : await supabase.from('moment_reactions').upsert(
-          {moment_id: momentId, user_id: viewerId, reaction},
-          {onConflict: 'moment_id,user_id'},
-        );
-      if (result.error) throw result.error;
-      await refresh();
-    } catch (actionError) {
-      setError(`Could not save your reaction: ${actionError instanceof Error ? actionError.message : String(actionError)}`);
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const sendComment = async () => {
     const body = draft.trim();
     if (!body || busy) return;
@@ -161,40 +166,10 @@ export default function MomentSocial({
 
   return (
     <View style={{gap: 8}}>
-      <Text style={{color: '#FFFFFF', fontSize: 12, fontWeight: '700'}}>Posted by {poster}</Text>
       {caption.trim() ? <Text style={{color: '#FFFFFF', fontSize: 13}}>{caption}</Text> : null}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap: 7}}>
-        {REACTIONS.map(item => {
-          const count = reactions.filter(reaction => reaction.reaction === item.key).length;
-          const selected = reactions.some(reaction => reaction.user_id === viewerId && reaction.reaction === item.key);
-          return (
-            <Pressable
-              key={item.key}
-              accessibilityRole="button"
-              accessibilityLabel={`${item.label} reaction${count ? `, ${count}` : ''}`}
-              disabled={busy}
-              onPress={() => void toggleReaction(item.key)}
-              style={{
-                minHeight: 34,
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 5,
-                paddingHorizontal: 10,
-                borderRadius: 18,
-                borderWidth: 1,
-                borderColor: selected ? t.accent : '#FFFFFF55',
-                backgroundColor: selected ? `${t.accent}55` : '#00000044',
-              }}
-            >
-              <Text style={{fontSize: 15}}>{item.emoji}</Text>
-              <Text style={{color: '#FFFFFF', fontSize: 11}}>{count || ''}</Text>
-            </Pressable>
-          );
-        })}
-      </ScrollView>
       {loading ? <ActivityIndicator size="small" color="#FFFFFF" /> : comments.slice(-4).map(comment => (
         <Text key={comment.id} numberOfLines={2} style={{color: '#FFFFFF', fontSize: 12}}>
-          <Text style={{fontWeight: '700'}}>{authorLabel(comment.author_id, viewerId, ownerId)}: </Text>
+          <Text style={{fontWeight: '700'}}>{authorLabel(comment.author_id, viewerId, ownerId, comment.author_name)}: </Text>
           {comment.body}
         </Text>
       ))}

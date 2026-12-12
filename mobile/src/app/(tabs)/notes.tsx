@@ -57,77 +57,54 @@ function draftFromNote(note: Note): Draft {
   };
 }
 
-function MomentPeekButton({previews, onPress, onImageError}: {
-  previews: MomentPreview[];
+function FourHollowSquaresIcon({size, color}: {size: number; color: string}) {
+  const gap = Math.max(2, Math.round(size * 0.14));
+  const boxSize = Math.max(4, Math.floor((size - gap) / 2));
+  const stroke = Math.max(1.4, Number((size * 0.1).toFixed(1)));
+  const radius = Math.max(1.5, Number((boxSize * 0.25).toFixed(1)));
+  return (
+    <View style={{width: boxSize * 2 + gap, height: boxSize * 2 + gap, justifyContent: 'space-between'}}>
+      {[0, 1].map((row) => (
+        <View key={row} style={{flexDirection: 'row', justifyContent: 'space-between'}}>
+          {[0, 1].map((col) => (
+            <View
+              key={col}
+              style={{
+                width: boxSize,
+                height: boxSize,
+                borderWidth: stroke,
+                borderColor: color,
+                borderRadius: radius,
+                backgroundColor: 'transparent',
+              }}
+            />
+          ))}
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function MomentPeekButton({hasMoments, onPress}: {
+  hasMoments: boolean;
   onPress: () => void;
-  onImageError: (preview: MomentPreview) => void;
 }) {
   const t = useTheme();
-  const cards = previews.slice(0, 5);
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={previews.length ? 'View all moments' : 'Open camera to create a moment'}
+      accessibilityLabel={hasMoments ? 'View all moments' : 'Open camera to create a moment'}
       onPress={onPress}
-      style={styles.peekButton}
+      style={({pressed}) => [
+        styles.peekButton,
+        {
+          backgroundColor: t.soft,
+          borderColor: t.line,
+          opacity: pressed ? 0.72 : 1,
+        },
+      ]}
     >
-      <View style={styles.peekStack}>
-        {cards.length === 0 ? (
-          <>
-            <View
-              style={[
-                styles.peekCard,
-                {
-                  backgroundColor: t.soft,
-                  borderColor: t.line,
-                  right: 0,
-                  top: 0,
-                },
-              ]}
-            >
-              <Ionicons name="images-outline" size={20} color={t.muted} />
-            </View>
-          </>
-        ) : (
-          [...cards].reverse().map((item, index, arr) => {
-            const offset = (arr.length - 1 - index);
-            return (
-              <View
-                key={item.id}
-                style={[
-                  styles.peekCard,
-                  {
-                    backgroundColor: t.card,
-                    borderColor: withAlpha(t.line, 0.9),
-                    right: offset * 5,
-                    top: offset * 3,
-                    transform: [{rotate: `${offset * 3}deg`}],
-                    zIndex: index + 1,
-                    shadowColor: '#000',
-                    shadowOpacity: 0.18,
-                    shadowRadius: 3,
-                    shadowOffset: {width: -1, height: 1},
-                    elevation: 2 + index,
-                  },
-                ]}
-              >
-                <ExpoImage
-                  source={{uri: item.url, cacheKey: `peek-${item.id}-${item.expiresAt}`}}
-                  style={StyleSheet.absoluteFill}
-                  contentFit="cover"
-                  cachePolicy="disk"
-                  onError={() => onImageError(item)}
-                />
-                {index === arr.length - 1 ? (
-                  <View style={styles.peekOverlay}>
-                    <Ionicons name="images" size={14} color="#FFFFFF" />
-                  </View>
-                ) : null}
-              </View>
-            );
-          })
-        )}
-      </View>
+      <FourHollowSquaresIcon size={20} color={t.text} />
     </Pressable>
   );
 }
@@ -201,6 +178,7 @@ export default function NotesPage() {
   const [notes, setNotes] = useState<Note[]>([]);
   const [momentPreviews, setMomentPreviews] = useState<MomentPreview[]>([]);
   const [momentPreviewError, setMomentPreviewError] = useState('');
+  const [momentPreviewRefreshVersion, setMomentPreviewRefreshVersion] = useState(0);
   const [momentsOpen, setMomentsOpen] = useState(false);
   const openMomentsGallery = useCallback(() => setMomentsOpen(true), []);
   const closeMomentsGallery = useCallback(() => {
@@ -311,7 +289,7 @@ export default function NotesPage() {
       if (active) setMomentPreviewError(`Could not load moment photos: ${err(previewError)}`);
     });
     return () => { active = false; };
-  }, [momentsAllowed, userId, momentsOpen]);
+  }, [momentsAllowed, momentPreviewRefreshVersion, userId, momentsOpen]);
 
   useEffect(() => {
     const timeout = setTimeout(() => void loadNotes(), 0);
@@ -471,7 +449,7 @@ export default function NotesPage() {
             <Text style={[styles.heading, {color: t.text}]}>Notes</Text>
           </View>
           <View style={styles.headerActions}>
-            {momentsAllowed ? <MomentPeekButton previews={visibleMomentPreviews} onImageError={preview => void refreshMomentPreviewUrl(preview)} onPress={() => {
+            {momentsAllowed ? <MomentPeekButton hasMoments={visibleMomentPreviews.length > 0} onPress={() => {
               if (visibleMomentPreviews.length === 0) {
                 setCameraTrigger(value => value + 1);
                 return;
@@ -531,7 +509,7 @@ export default function NotesPage() {
         galleryVisible={(momentsOpen || showMoments === '1') && momentsAllowed}
         onCloseGallery={closeMomentsGallery}
         onOpenGallery={openMomentsGallery}
-        onMomentPosted={openMomentsGallery}
+        onMomentPosted={() => setMomentPreviewRefreshVersion(version => version + 1)}
         cameraTrigger={cameraTrigger}
       />
 
@@ -704,11 +682,7 @@ const styles = StyleSheet.create({
   heading: {fontSize: 30, fontWeight: '800'},
   headerActions: {flexDirection: 'row', alignItems: 'center', gap: 8},
   galleryButton: {width: 44, height: 44, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center'},
-  peekButton: {width: 94, height: 74, alignItems: 'flex-end', justifyContent: 'center', marginRight: -4},
-  peekStack: {width: 82, height: 66, position: 'relative'},
-  peekCard: {position: 'absolute', width: 48, height: 48, borderRadius: 10, borderWidth: 1.5, overflow: 'hidden', alignItems: 'center', justifyContent: 'center'},
-  peekCardFront: {right: 0, top: 0},
-  peekOverlay: {position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(0,0,0,0.18)', alignItems: 'center', justifyContent: 'center'},
+  peekButton: {width: 44, height: 44, borderRadius: 13, borderWidth: 1, alignItems: 'center', justifyContent: 'center'},
   addButton: {minHeight: 44, paddingHorizontal: 14, borderRadius: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6},
   addButtonText: {fontWeight: '700'},
   searchBox: {minHeight: 48, borderRadius: 13, borderWidth: 1, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', gap: 9},

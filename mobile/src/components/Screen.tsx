@@ -9,8 +9,6 @@ const local=StyleSheet.create({
  skeleton:{gap:10,width:'100%',maxWidth:564,alignSelf:'center'},
  skeletonGrid:{flexDirection:'row',gap:10},
  skeletonTile:{flex:1,minHeight:118,borderRadius:18,borderWidth:1,padding:14,justifyContent:'space-between'},
- startup:{flex:1,justifyContent:'center',alignItems:'center',padding:24},
- startupCard:{width:'100%',maxWidth:360,padding:24,borderRadius:24,borderWidth:1},
 });
 
 function LoadingSkeleton(){
@@ -21,14 +19,6 @@ function LoadingSkeleton(){
   <Card><View style={{gap:10}}><Skeleton width="42%" height={12}/><Skeleton width="78%" height={16}/><Skeleton width="54%" height={12}/></View></Card>
   <Card><View style={{gap:10}}><Skeleton width="58%" height={12}/><Skeleton width="86%" height={16}/><Skeleton width="40%" height={12}/></View></Card>
  </View>;
-}
-
-export function StartupSkeleton(){
- const t=useTheme();
- return <View style={[local.startup,{backgroundColor:t.bg}]}><View style={[local.startupCard,cardSurfaceStyle(t),cardShadowStyle(t)]}>
-  <View style={{alignItems:'center',gap:12}}><Skeleton width={72} height={72} radius={24}/><Skeleton width={144} height={22}/><Skeleton width={190} height={14}/></View>
-  <View style={{gap:12,marginTop:16}}><Skeleton height={46} radius={12}/><Skeleton height={46} radius={12}/></View>
- </View></View>;
 }
 
 export function Screen({title,header,loadingSkeleton,hideUnavailable=false,children}:{title:string;header?:React.ReactNode;loadingSkeleton?:React.ReactNode;hideUnavailable?:boolean;children:React.ReactNode}){

@@ -8,7 +8,7 @@ import {isCompleteProfile, isValidBirthday, PROFILE_GENDERS, type ProfileDetails
 import {useAuth} from '../contexts/AppContext';
 import {useWorkspace} from '../contexts/WorkspaceContext';
 import {useTheme, Txt, Card, Button, Field, styles, err} from './ui';
-import {StartupSkeleton} from './Screen';
+import {HomeStartupSkeleton} from './HomeSkeleton';
 
 type Props = {children: React.ReactNode};
 type ProfileStatus = 'loading' | 'ready' | 'error';
@@ -76,7 +76,7 @@ export function ProfileCompletionGate({children}: Props) {
   }, [attempt, userId]);
 
   if (!userId) return <>{children}</>;
-  if (status === 'loading' || loadedUserId !== userId) return <StartupSkeleton />;
+  if (status === 'loading' || loadedUserId !== userId) return <HomeStartupSkeleton />;
   if (status === 'error') {
     return (
       <SafeAreaView style={{flex: 1, backgroundColor: background?.kind === 'image' ? 'transparent' : t.bg}}>

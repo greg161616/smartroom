@@ -1,5 +1,5 @@
 import React, {createContext, useCallback, useContext, useEffect, useRef, useState} from 'react';
-import {Alert, AppState, Linking, Platform, type AppStateStatus} from 'react-native';
+import {AppState, Linking, Platform, type AppStateStatus} from 'react-native';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
 import * as Updates from 'expo-updates';
@@ -7,7 +7,6 @@ import {useAuth} from '../contexts/AppContext';
 import {supabase} from '../lib/supabase';
 import {err} from './ui';
 
-type UpdateStatus = 'checking' | 'available' | 'ready' | 'up_to_date' | 'unavailable' | 'error';
 type NativeRelease = {
   id: string;
   app_version: string;
@@ -15,11 +14,7 @@ type NativeRelease = {
   release_notes: string;
 };
 type UpdateContextValue = {
-  enabled: boolean;
-  status: UpdateStatus;
-  installing: boolean;
   error: string;
-  installUpdate: () => Promise<void>;
   nativeRelease: NativeRelease | null;
   nativeReleaseError: string;
   downloadingNativeRelease: boolean;
@@ -40,105 +35,40 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
   const userId = session?.user.id;
   const updatesEnabled = Updates.isEnabled && !__DEV__;
   const nativeUpdatesEnabled = Platform.OS === 'android' && !__DEV__;
-  const [status, setStatus] = useState<UpdateStatus>(updatesEnabled ? 'checking' : 'unavailable');
-  const [installing, setInstalling] = useState(false);
   const [error, setError] = useState('');
   const [nativeRelease, setNativeRelease] = useState<NativeRelease | null>(null);
   const [nativeReleaseError, setNativeReleaseError] = useState('');
   const [downloadingNativeRelease, setDownloadingNativeRelease] = useState(false);
   const lastCheckedAt = useRef(0);
   const inFlight = useRef(false);
-  const announcedUpdateId = useRef('');
   const nativeCheckInFlight = useRef(false);
   const lastNativeCheckAt = useRef(0);
   const nativeDownloadInFlight = useRef(false);
-  const enabled = updatesEnabled;
-
-  const announceUpdate = useCallback(async (updateId: string) => {
-    if (announcedUpdateId.current === updateId) return;
-    announcedUpdateId.current = updateId;
-    try {
-      const permission = await Notifications.getPermissionsAsync();
-      if (permission.granted) {
-        await Notifications.scheduleNotificationAsync({
-          content: {
-            title: 'SmartRoom update available',
-            body: 'A new app update is ready. Open Settings to install it.',
-            sound: true,
-            data: {path: '/settings', type: 'app_update'},
-          },
-          trigger: null,
-        });
-      } else {
-        Alert.alert(
-          'SmartRoom update available',
-          'A new app update is ready. Open Settings and tap Update now to install it.',
-        );
-      }
-    } catch (notificationError) {
-      setError(`Update is available, but its notification could not be shown: ${err(notificationError)}`);
-      Alert.alert(
-        'SmartRoom update available',
-        'A new app update is ready. Open Settings and tap Update now to install it.',
-      );
-    }
-  }, []);
-
   const checkForUpdate = useCallback(async () => {
-    if (!enabled) {
-      setStatus('unavailable');
+    if (!updatesEnabled) {
       setError('');
       return;
     }
     if (inFlight.current) return;
     inFlight.current = true;
-    setStatus('checking');
     setError('');
     try {
       const result = await Updates.checkForUpdateAsync();
       lastCheckedAt.current = Date.now();
       if (!result.isAvailable) {
-        setStatus('up_to_date');
         return;
       }
-      setStatus('available');
-      await announceUpdate(result.manifest.id);
-    } catch (checkError) {
-      setStatus('error');
-      setError(`Could not check for app updates: ${err(checkError)}`);
-    } finally {
-      inFlight.current = false;
-    }
-  }, [announceUpdate, enabled]);
-
-  const installUpdate = useCallback(async () => {
-    if (!enabled || inFlight.current) return;
-    inFlight.current = true;
-    setInstalling(true);
-    setError('');
-    try {
-      const result = await Updates.checkForUpdateAsync();
-      if (!result.isAvailable) {
-        lastCheckedAt.current = Date.now();
-        setStatus('up_to_date');
-        return;
-      }
-      setStatus('available');
       const fetched = await Updates.fetchUpdateAsync();
       if (!fetched.isNew) {
-        setStatus('up_to_date');
         return;
       }
-      setStatus('ready');
       await Updates.reloadAsync();
-    } catch (installError) {
-      setStatus('available');
-      setError(`Could not install the app update: ${err(installError)}`);
+    } catch (checkError) {
+      setError(`Could not automatically install the app update: ${err(checkError)}`);
     } finally {
       inFlight.current = false;
-      setInstalling(false);
     }
-  }, [enabled]);
+  }, [updatesEnabled]);
 
   const checkForNativeRelease = useCallback(async () => {
     if (!nativeUpdatesEnabled || !userId || nativeCheckInFlight.current) return;
@@ -202,19 +132,25 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
   }, [nativeRelease, nativeUpdatesEnabled, userId]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!updatesEnabled) return;
     const initialCheck = setTimeout(() => void checkForUpdate(), 1500);
     const onAppStateChange = (nextState: AppStateStatus) => {
       if (nextState === 'active' && Date.now() - lastCheckedAt.current >= MIN_CHECK_INTERVAL_MS) {
         void checkForUpdate();
       }
     };
+    const interval = setInterval(() => {
+      if (AppState.currentState === 'active' && Date.now() - lastCheckedAt.current >= MIN_CHECK_INTERVAL_MS) {
+        void checkForUpdate();
+      }
+    }, MIN_CHECK_INTERVAL_MS);
     const subscription = AppState.addEventListener('change', onAppStateChange);
     return () => {
       clearTimeout(initialCheck);
+      clearInterval(interval);
       subscription.remove();
     };
-  }, [checkForUpdate, enabled]);
+  }, [checkForUpdate, updatesEnabled]);
 
   useEffect(() => {
     if (!nativeUpdatesEnabled || !userId) return;
@@ -245,11 +181,7 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
 
   return (
     <AppUpdateContext.Provider value={{
-      enabled,
-      status,
-      installing,
       error,
-      installUpdate,
       nativeRelease: userId && nativeUpdatesEnabled ? nativeRelease : null,
       nativeReleaseError: userId && nativeUpdatesEnabled ? nativeReleaseError : '',
       downloadingNativeRelease,

@@ -697,7 +697,8 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const openNotification = async (notification: NotificationRow) => {
-    if (notification.data.type === 'moment_shared') {
+    if (notification.data.type === 'moment_shared' || notification.data.type === 'moment_reaction'
+      || notification.data.type === 'moment_comment') {
       const ownerId = typeof notification.data.workspaceOwnerId === 'string'
         ? notification.data.workspaceOwnerId
         : '';

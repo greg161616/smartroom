@@ -37,10 +37,16 @@ assert.match(reminderService, /p_platform:\s*Platform\.OS === 'android' \? 'andr
 assert.match(provider, /Constants\.expoConfig\?\.android\?\.versionCode/);
 assert.match(provider, /from\('app_releases'\)/);
 assert.match(provider, /functions\.invoke<\{url: string\}>\(\s*'app-update-download'/);
+assert.match(provider, /Updates\.fetchUpdateAsync\(\)/);
+assert.match(provider, /Updates\.reloadAsync\(\)/);
+assert.match(provider, /setInterval\(/);
+assert.doesNotMatch(provider, /scheduleNotificationAsync/);
+assert.doesNotMatch(provider, /Alert\./);
 assert.match(provider, /addNotificationReceivedListener/);
 assert.match(provider, /addNotificationResponseReceivedListener/);
 assert.match(settings, /Android update available/);
 assert.match(settings, /label=\{downloadingNativeRelease \? 'Opening…' : 'Update'\}/);
+assert.doesNotMatch(settings, /<Txt>Update available<\/Txt>/);
 assert.match(docs, /Native APK update notifications/);
 
-console.log('Native APK releases are verified, stored privately, and surfaced to Android users.');
+console.log('OTA updates install automatically; native APK releases remain privately distributed and user-installed.');

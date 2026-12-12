@@ -14,7 +14,7 @@ import {
   View,
 } from 'react-native';
 import Animated, {cancelAnimation, clamp, type SharedValue, useAnimatedStyle, useSharedValue, withSpring, withTiming} from 'react-native-reanimated';
-import {GestureDetector, GestureHandlerRootView, usePanGesture, useTapGesture} from 'react-native-gesture-handler';
+import {GestureDetector, GestureHandlerRootView, usePanGesture, useSimultaneousGestures, useTapGesture} from 'react-native-gesture-handler';
 import {scheduleOnRN} from 'react-native-worklets';
 import {Image as ExpoImage} from 'expo-image';
 import {CameraView, useCameraPermissions} from 'expo-camera';
@@ -22,11 +22,11 @@ import type {CameraType} from 'expo-camera';
 import {Ionicons} from '@expo/vector-icons';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImageManipulator from 'expo-image-manipulator';
-import {SafeAreaView} from 'react-native-safe-area-context';
+import {SafeAreaView, useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useAuth} from '../contexts/AppContext';
 import {useWorkspace} from '../contexts/WorkspaceContext';
 import {useTheme, err} from './ui';
-import MomentSocial from './MomentSocial';
+import MomentSocial, {MOMENT_REACTIONS, type MomentReactionSummary, type ReactionKey, toggleMomentReaction} from './MomentSocial';
 import {supabase} from '../lib/supabase';
 import {momentsApi, uploadMomentImage} from '../lib/momentsApi';
 import {
@@ -44,12 +44,10 @@ const MAX_STORED_BYTES = 2 * 1024 * 1024;
 const PEEK_DURATION_MS = 24 * 60 * 60 * 1000;
 const MAX_PEEK_MOMENTS = 5;
 const MOMENTS_PEEK_BOTTOM =290;
-type MomentFlashMode = 'off' | 'auto' | 'on';
-const FLASH_MODES: {value: MomentFlashMode; label: string}[] = [
-  {value: 'off', label: 'Off'},
-  {value: 'auto', label: 'Auto'},
-  {value: 'on', label: 'On'},
-];
+const REACTION_PICKER_WIDTH = 270;
+const REACTION_PICKER_HEIGHT = 74;
+const REACTION_PICKER_SLOT = 51;
+type MomentFlashMode = 'off' | 'on';
 
 type MomentRecord = {
   id: string;
@@ -219,7 +217,7 @@ function MomentStack({items, userId, capturing, refreshViewUrl}: {
   return (
     <View style={StyleSheet.absoluteFill}>
       {cards.length === 0 ? (
-        <View style={[styles.peekCard, {backgroundColor: t.soft, borderColor: t.line, right: 0, top: 8}]}>
+        <View style={[styles.peekCard, {backgroundColor: t.soft, borderColor: t.line, right: 0, top: 8, transform: [{rotate: '-12deg'}]}]}>
           <View style={styles.peekIconSlot}>
             {capturing ? <ActivityIndicator color={t.text} size="small" /> : <Ionicons name="camera" size={22} color={t.text} />}
           </View>
@@ -232,13 +230,21 @@ function MomentStack({items, userId, capturing, refreshViewUrl}: {
             borderColor: t.line,
             right: depth * 5,
             top: 8 + depth * 3,
-            transform: [{rotate: `${depth * 3}deg`}],
+            transform: [{rotate: depth === 0 ? '-12deg' : depth % 2 === 0 ? '5deg' : '-4deg'}],
             zIndex: cards.length - depth,
           }]}>
             <MomentCardImage item={item} userId={userId} refreshViewUrl={refreshViewUrl} />
           </View>
         );
       })}
+    </View>
+  );
+}
+
+function MomentGridIcon() {
+  return (
+    <View style={styles.momentGridIcon}>
+      {[0, 1, 2, 3].map(square => <View key={square} style={styles.momentGridSquare} />)}
     </View>
   );
 }
@@ -272,19 +278,180 @@ function DeckCard({index, size, travel, progress, ...imageProps}: MomentImagePro
   );
 }
 
-function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
+type ReactionPoint = {left: string; top: string; dx: number; dy: number};
+const REACTION_POINTS: ReactionPoint[] = [
+  {left: '14%', top: '18%', dx: -18, dy: -34},
+  {left: '70%', top: '17%', dx: 19, dy: -42},
+  {left: '82%', top: '53%', dx: 35, dy: -16},
+  {left: '14%', top: '65%', dx: -32, dy: -16},
+  {left: '45%', top: '38%', dx: 0, dy: -56},
+];
+
+function ReactionParticle({emoji, progress, point}: {
+  emoji: string;
+  progress: SharedValue<number>;
+  point: ReactionPoint;
+}) {
+  const animatedStyle = useAnimatedStyle(() => {
+    const amount = progress.get();
+    return {
+      opacity: 1 - amount,
+      transform: [
+        {translateX: point.dx * amount},
+        {translateY: point.dy * amount},
+        {scale: 0.6 + Math.min(amount * 4, 1) * 0.5},
+      ],
+    };
+  });
+  return (
+    <Animated.Text style={[styles.reactionParticle, {left: point.left, top: point.top}, animatedStyle]}>
+      {emoji}
+    </Animated.Text>
+  );
+}
+
+function ReactionBurst({emoji}: {emoji: string}) {
+  const progress = useSharedValue(0);
+  useEffect(() => {
+    progress.set(withTiming(1, {duration: 900}));
+    return () => cancelAnimation(progress);
+  }, [progress]);
+  return (
+    <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+      {REACTION_POINTS.map((point, index) => (
+        <ReactionParticle key={index} emoji={emoji} progress={progress} point={point} />
+      ))}
+    </View>
+  );
+}
+
+function useReactionHoldGesture({
+  enabled,
+  screenWidth,
+  screenHeight,
+  leftInset = 0,
+  topInset = 0,
+  activeSharedValue,
+  simultaneousGesture,
+  onStart,
+  onHover,
+  onEnd,
+}: {
+  enabled: boolean;
+  screenWidth: number;
+  screenHeight: number;
+  leftInset?: number;
+  topInset?: number;
+  activeSharedValue?: SharedValue<boolean>;
+  simultaneousGesture?: ReturnType<typeof usePanGesture>;
+  onStart: (x: number, y: number) => void;
+  onHover: (index: number) => void;
+  onEnd: (index: number, canceled: boolean) => void;
+}) {
+  const pickerLeft = useSharedValue(8);
+  const pickerTop = useSharedValue(68);
+  const hoveredIndex = useSharedValue(-1);
+  return usePanGesture({
+    enabled,
+    activateAfterLongPress: 420,
+    maxPointers: 1,
+    simultaneousWith: simultaneousGesture,
+    onActivate: event => {
+      'worklet';
+      activeSharedValue?.set(true);
+      pickerLeft.set(clamp(event.absoluteX - leftInset - REACTION_PICKER_WIDTH / 2, 8, screenWidth - leftInset - REACTION_PICKER_WIDTH - 8));
+      pickerTop.set(clamp(event.absoluteY - topInset - 122, 68, screenHeight - topInset - REACTION_PICKER_HEIGHT - 24));
+      hoveredIndex.set(-1);
+      scheduleOnRN(onStart, event.absoluteX, event.absoluteY);
+    },
+    onUpdate: event => {
+      'worklet';
+      const localX = event.absoluteX - leftInset - pickerLeft.get() - 9;
+      const localY = event.absoluteY - topInset - pickerTop.get();
+      const next = localX >= 0 && localX <= 252 && localY >= -18 && localY <= REACTION_PICKER_HEIGHT + 12
+        ? Math.floor(localX / REACTION_PICKER_SLOT)
+        : -1;
+      const nextIndex = next >= 0 && next < MOMENT_REACTIONS.length ? next : -1;
+      if (nextIndex !== hoveredIndex.get()) {
+        hoveredIndex.set(nextIndex);
+        scheduleOnRN(onHover, nextIndex);
+      }
+    },
+    onDeactivate: event => {
+      'worklet';
+      scheduleOnRN(onEnd, hoveredIndex.get(), event.canceled);
+    },
+  });
+}
+
+function ReactionHoverPicker({visible, left, top, hoveredIndex}: {
+  visible: boolean;
+  left: number;
+  top: number;
+  hoveredIndex: number;
+}) {
+  if (!visible) return null;
+  return (
+    <View pointerEvents="none" style={[styles.reactionPicker, {left, top}]} accessibilityLabel="Choose a reaction">
+      {MOMENT_REACTIONS.map((reaction, index) => {
+        const hovered = index === hoveredIndex;
+        return (
+          <View key={reaction.key} style={[styles.reactionPickerButton, hovered && styles.reactionPickerButtonHovered]}>
+            <Text style={[styles.reactionPickerEmoji, hovered && styles.reactionPickerEmojiHovered]}>{reaction.emoji}</Text>
+            {hovered ? <Text style={styles.reactionPickerLabel}>{reaction.label}</Text> : null}
+          </View>
+        );
+      })}
+    </View>
+  );
+}
+
+function MomentPosterBadge({name}: {name: string}) {
+  if (!name) return null;
+  return (
+    <View pointerEvents="none" style={styles.momentPosterBadge}>
+      <Text numberOfLines={1} style={styles.momentPosterName}>{name}</Text>
+    </View>
+  );
+}
+
+function MomentReactionBadges({reactions}: {reactions: MomentReactionSummary[]}) {
+  if (!reactions.length) return null;
+  return (
+    <View pointerEvents="none" style={styles.momentReactionBadges}>
+      {reactions.map(reaction => (
+        <View key={reaction.key} style={styles.momentReactionBadge}>
+          <Text style={styles.momentReactionEmoji}>{reaction.emoji}</Text>
+          <Text style={styles.momentReactionCount}>{reaction.count}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+function MomentDeck({items, index, size, userId, screenHeight, topInset, refreshViewUrl, onSelect, onReactionStart, onReactionHover, onReactionEnd, reactionBurstEmoji, reactionBurstKey, posterName, reactionSummary}: {
   items: GalleryMoment[];
   index: number;
   size: number;
   userId: string;
+  screenHeight: number;
+  topInset: number;
   refreshViewUrl: MomentImageProps['refreshViewUrl'];
   onSelect: (index: number) => void;
+  onReactionStart: (x: number, y: number) => void;
+  onReactionHover: (index: number) => void;
+  onReactionEnd: (index: number, canceled: boolean) => void;
+  reactionBurstEmoji: string | null;
+  reactionBurstKey: number;
+  posterName: string;
+  reactionSummary: MomentReactionSummary[];
 }) {
   const {width} = useWindowDimensions();
   const travel = (width + size) / 2 + size * 0.15;
   const cameraIndex = items.length;
   const progress = useSharedValue(index);
   const start = useSharedValue(index);
+  const reactionActive = useSharedValue(false);
   useEffect(() => () => cancelAnimation(progress), [progress]);
 
   function animateToPhoto(target: number) {
@@ -298,6 +465,10 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
     enabled: items.length > 0,
     activeOffsetX: [-8, 8],
     failOffsetY: [-18, 18],
+    onBegin: () => {
+      'worklet';
+      reactionActive.set(false);
+    },
     onActivate: () => {
       'worklet';
       cancelAnimation(progress);
@@ -305,10 +476,15 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
     },
     onUpdate: event => {
       'worklet';
+      if (reactionActive.get()) return;
       progress.set(clamp(start.get() - event.translationX / travel, Math.max(0, index - 1), Math.min(cameraIndex, index + 1)));
     },
     onDeactivate: event => {
       'worklet';
+      if (reactionActive.get()) {
+        progress.set(withSpring(index, {stiffness: 280, damping: 30, overshootClamping: true}));
+        return;
+      }
       const projected = (start.get() - index) * travel - event.translationX - event.velocityX * 0.15;
       const step = !event.canceled && Math.abs(projected) > size * 0.25 ? Math.sign(projected) : 0;
       const target = clamp(index + step, 0, cameraIndex);
@@ -316,9 +492,26 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
       if (target !== index) scheduleOnRN(onSelect, target);
     },
   });
+  const reactionGesture = useReactionHoldGesture({
+    enabled: items[index]?.status === 'uploaded',
+    screenWidth: width,
+    screenHeight,
+    topInset,
+    activeSharedValue: reactionActive,
+    simultaneousGesture: pan,
+    onStart: (x, y) => {
+      reactionActive.set(true);
+      onReactionStart(x, y);
+    },
+    onHover: onReactionHover,
+    onEnd: (reactionIndex, canceled) => {
+      if (reactionIndex >= 0 && !canceled) onReactionEnd(reactionIndex, false);
+      else onReactionEnd(-1, true);
+    },
+  });
   const tap = useTapGesture({
     enabled: items.length > 0,
-    requireToFail: pan,
+    requireToFail: [pan, reactionGesture],
     maxDistance: 8,
     onActivate: () => {
       'worklet';
@@ -329,12 +522,14 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
   const cardIndices = items.length === 0
     ? [1, 0] // The empty viewer shows two placeholder cards.
     : [index + 1, index, index - 1].filter(i => i >= 0 && i < items.length);
+  const viewerGesture = useSimultaneousGestures(pan, tap);
 
   return (
     <GestureHandlerRootView style={styles.viewerContent}>
-      <GestureDetector gesture={pan} touchAction="none">
+      <GestureDetector gesture={viewerGesture} touchAction="none">
         <View style={styles.deckStage} accessible accessibilityRole="adjustable"
           accessibilityLabel="Recent photos"
+          accessibilityHint={items[index]?.status === 'uploaded' ? 'Hold the photo to react' : undefined}
           accessibilityValue={{text: items.length ? `Photo ${index + 1} of ${items.length}` : 'No new shared photos'}}
           accessibilityActions={[{name: 'increment', label: index + 1 === cameraIndex ? 'Open camera' : 'Next photo'}, {name: 'decrement', label: 'Previous photo'}]}
           onAccessibilityAction={({nativeEvent}) => {
@@ -342,17 +537,101 @@ function MomentDeck({items, index, size, userId, refreshViewUrl, onSelect}: {
             const target = clamp(index + step, 0, cameraIndex);
             animateToPhoto(target);
           }}>
-          <GestureDetector gesture={tap} touchAction="none">
-            <View style={{width: size, height: size}}>
+          <GestureDetector gesture={reactionGesture}>
+            <View style={{width: size, height: size, position: 'relative'}}>
               {cardIndices.map(i => (
                 <DeckCard key={items[i]?.id ?? `empty-${i}`} item={items[i]} index={i} size={size}
                   travel={travel} progress={progress} userId={userId} refreshViewUrl={refreshViewUrl} />
               ))}
+              {reactionBurstEmoji ? <ReactionBurst key={reactionBurstKey} emoji={reactionBurstEmoji} /> : null}
+              {items[index] && (
+                <>
+                  <MomentPosterBadge name={posterName} />
+                  <MomentReactionBadges reactions={reactionSummary} />
+                </>
+              )}
             </View>
           </GestureDetector>
         </View>
       </GestureDetector>
     </GestureHandlerRootView>
+  );
+}
+
+function MomentReactionPressable({
+  item,
+  screenWidth,
+  screenHeight,
+  size,
+  leftInset = 0,
+  topInset = 0,
+  accessibilityLabel,
+  onPress,
+  onReactionStart,
+  onReactionHover,
+  onReactionEnd,
+  children,
+}: {
+  item: GalleryMoment;
+  screenWidth: number;
+  screenHeight: number;
+  size?: number;
+  leftInset?: number;
+  topInset?: number;
+  accessibilityLabel: string;
+  onPress: () => void;
+  onReactionStart: (item: GalleryMoment, x: number, y: number) => void;
+  onReactionHover: (index: number) => void;
+  onReactionEnd: (index: number, canceled: boolean) => void;
+  children: React.ReactNode;
+}) {
+  const longPressHandled = useRef(false);
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const gesture = useReactionHoldGesture({
+    enabled: item.status === 'uploaded',
+    screenWidth,
+    screenHeight,
+    leftInset,
+    topInset,
+    onStart: (x, y) => {
+      longPressHandled.current = true;
+      onReactionStart(item, x, y);
+    },
+    onHover: onReactionHover,
+    onEnd: (index, canceled) => {
+      onReactionEnd(index, canceled);
+      if (resetTimer.current) clearTimeout(resetTimer.current);
+      resetTimer.current = setTimeout(() => {
+        longPressHandled.current = false;
+        resetTimer.current = null;
+      }, 900);
+    },
+  });
+  useEffect(() => () => {
+    if (resetTimer.current) clearTimeout(resetTimer.current);
+  }, []);
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityHint={item.status === 'uploaded' ? 'Hold the photo, then drag to a reaction' : undefined}
+      onPress={() => {
+        if (longPressHandled.current) {
+          longPressHandled.current = false;
+          if (resetTimer.current) clearTimeout(resetTimer.current);
+          return;
+        }
+        onPress();
+      }}
+      style={size
+        ? {width: size, height: size}
+        : {width: screenWidth, flex: 1, alignItems: 'center', justifyContent: 'center'}}
+    >
+      <GestureDetector gesture={gesture}>
+        <View style={size ? {width: size, height: size} : undefined}>{children}</View>
+      </GestureDetector>
+    </Pressable>
   );
 }
 
@@ -377,12 +656,15 @@ export default function MomentsTab({
   const momentsAllowed = canAccess('moments');
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const {width: windowWidth, height: windowHeight} = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const gridWidth = Math.max(180, Math.min(windowWidth, 760) - 36);
   const tileSize = (gridWidth - 16) / 3;
   const viewerPhotoSize = Math.max(200, Math.min(windowWidth - 56, windowHeight - 240, 340));
   const viewerPhotoWidth = viewerPhotoSize;
   const viewerPhotoHeight = viewerPhotoSize;
   const cameraPreviewSize = Math.max(220, Math.min(windowWidth - 32, windowHeight * 0.56 || windowWidth - 32, 460));
+  const [cameraBounds, setCameraBounds] = useState({width: 0, height: 0});
+  const captureFlightProgress = useSharedValue(0);
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const [moments, setMoments] = useState<GalleryMoment[]>([]);
   const [peekMoments, setPeekMoments] = useState<GalleryMoment[]>([]);
@@ -395,6 +677,7 @@ export default function MomentsTab({
   const [cameraVisible, setCameraVisible] = useState(false);
   const [cameraFacing, setCameraFacing] = useState<CameraType>('back');
   const [flashMode, setFlashMode] = useState<MomentFlashMode>('off');
+  const [captureFlightUri, setCaptureFlightUri] = useState<string | null>(null);
   const [cameraReady, setCameraReady] = useState(false);
   const [takingPhoto, setTakingPhoto] = useState(false);
   const [cameraError, setCameraError] = useState('');
@@ -402,12 +685,27 @@ export default function MomentsTab({
   const canTakePhoto = cameraReady && !cameraError && !capturing;
   const [viewerScope, setViewerScope] = useState<'all' | 'peek'>('all');
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [reactionPickerMomentId, setReactionPickerMomentId] = useState<string | null>(null);
+  const [reactionPickerContext, setReactionPickerContext] = useState<'gallery' | 'viewer' | null>(null);
+  const [reactionPickerPosition, setReactionPickerPosition] = useState({left: 8, top: 68});
+  const [hoveredReactionIndex, setHoveredReactionIndex] = useState(-1);
+  const [socialByMomentId, setSocialByMomentId] = useState<Record<string, {
+    posterName: string;
+    reactions: MomentReactionSummary[];
+  }>>({});
+  const [reactionSelectionBusy, setReactionSelectionBusy] = useState(false);
+  const [reactionBurst, setReactionBurst] = useState<{momentId: string; emoji: string; key: number} | null>(null);
   const viewerListRef = useRef<FlatList<GalleryMoment>>(null);
   const pendingAdvanceFrom = useRef<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GalleryMoment | null>(null);
   const [busyAction, setBusyAction] = useState('');
   const loadingRef = useRef(false);
   const cameraRef = useRef<CameraView>(null);
+  const captureFlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reactionBurstTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reactionBurstSequence = useRef(0);
+  const socialRequestRef = useRef(0);
+  const captureUploadTimers = useRef(new Set<ReturnType<typeof setTimeout>>());
   const offsetRef = useRef(0);
   const hasMoreRef = useRef(true);
   const pendingRef = useRef<PendingMoment[]>([]);
@@ -416,6 +714,21 @@ export default function MomentsTab({
   const generationRef = useRef(0);
   const requestGenerationRef = useRef(0);
   const viewedMomentIdsRef = useRef(new Set<string>());
+  const captureFlightStyle = useAnimatedStyle(() => {
+    const cardSize = 64;
+    const startLeft = Math.max(0, (cameraBounds.width - cardSize) / 2);
+    const startTop = Math.max(0, (cameraBounds.height - cardSize) / 2);
+    const targetLeft = Math.max(0, cameraBounds.width - cardSize - 12);
+    const progress = captureFlightProgress.get();
+    return {
+      opacity: 1 - progress * 0.2,
+      transform: [
+        {translateX: (targetLeft - startLeft) * progress},
+        {translateY: (6 - startTop) * progress},
+        {scale: 1 - progress * 0.55},
+      ],
+    };
+  }, [cameraBounds.height, cameraBounds.width]);
 
   const updatePending = useCallback((id: string, changes: Partial<PendingMoment>) => {
     setPending(current => {
@@ -708,6 +1021,70 @@ export default function MomentsTab({
   }, [moments, pending]);
 
   const visibleGallery = gallery;
+  useEffect(() => {
+    if (!galleryVisible || !userId) return undefined;
+    const missingMoments = visibleGallery.filter(item =>
+      item.status === 'uploaded' && !socialByMomentId[item.id],
+    );
+    if (!missingMoments.length) return undefined;
+
+    let active = true;
+    const requestId = ++socialRequestRef.current;
+    void (async () => {
+      const nextSocial: typeof socialByMomentId = {};
+      for (let offset = 0; offset < missingMoments.length; offset += 100) {
+        const batch = missingMoments.slice(offset, offset + 100);
+        const ids = batch.map(item => item.id);
+        const {data: reactionRows, error: reactionError} = await supabase.from('moment_reactions')
+          .select('moment_id,reaction')
+          .in('moment_id', ids);
+        if (reactionError) throw reactionError;
+
+        const posterIds = [...new Set(batch
+          .map(item => item.postedBy)
+          .filter((id): id is string => Boolean(id)))];
+        const {data: members, error: memberError} = posterIds.length
+          ? await supabase.rpc('list_moment_member_names', {p_owner_id: userId, p_member_ids: posterIds})
+          : {data: [], error: null};
+        if (memberError) throw memberError;
+        const memberNames = new Map<string, string>(
+          (members ?? []).map((member: {member_id: string; display_name: string}) => [
+            member.member_id,
+            member.display_name,
+          ]),
+        );
+        const countsByMoment = new Map<string, Map<ReactionKey, number>>();
+        ((reactionRows ?? []) as {moment_id: string; reaction: ReactionKey}[]).forEach(row => {
+          const counts = countsByMoment.get(row.moment_id) ?? new Map<ReactionKey, number>();
+          counts.set(row.reaction, (counts.get(row.reaction) ?? 0) + 1);
+          countsByMoment.set(row.moment_id, counts);
+        });
+        batch.forEach(item => {
+          const counts = countsByMoment.get(item.id) ?? new Map<ReactionKey, number>();
+          const reactions = MOMENT_REACTIONS
+            .map(reaction => ({key: reaction.key, emoji: reaction.emoji, count: counts.get(reaction.key) ?? 0}))
+            .filter(reaction => reaction.count > 0)
+            .sort((a, b) => b.count - a.count)
+            .slice(0, 3);
+          const posterName = item.postedBy
+            ? memberNames.get(item.postedBy) ?? (item.postedBy === viewerId ? 'You' : 'Household member')
+            : 'Former member';
+          nextSocial[item.id] = {posterName, reactions};
+        });
+      }
+      if (active && requestId === socialRequestRef.current) {
+        setSocialByMomentId(current => ({...current, ...nextSocial}));
+      }
+    })().catch(loadError => {
+      if (active && requestId === socialRequestRef.current) {
+        setError(`Could not load Moment reactions: ${err(loadError)}`);
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [galleryVisible, socialByMomentId, userId, viewerId, visibleGallery]);
   const showingPeek = viewerScope === 'peek';
   const viewerItems = showingPeek ? peekSessionMoments : visibleGallery;
   const viewerColor = '#FFFFFF';
@@ -730,6 +1107,104 @@ export default function MomentsTab({
 
   const currentPage = Math.max(0, Math.min(viewerIndex ?? 0, viewerItems.length - 1));
   const viewerItem = viewerIndex === null ? null : viewerItems[currentPage];
+  const activeMomentId = viewerItem?.id;
+  const viewerReactionPickerVisible = reactionPickerContext === 'viewer'
+    && viewerItem?.status === 'uploaded' && reactionPickerMomentId === viewerItem.id;
+  const openReactionPicker = useCallback((
+    item: GalleryMoment | null,
+    x: number,
+    y: number,
+    context: 'gallery' | 'viewer',
+    leftInset = 0,
+    topInset = 0,
+  ) => {
+    if (item?.status !== 'uploaded') return;
+    setReactionPickerMomentId(item.id);
+    setReactionPickerContext(context);
+    setHoveredReactionIndex(-1);
+    setReactionPickerPosition({
+      left: Math.max(8, Math.min(windowWidth - leftInset - REACTION_PICKER_WIDTH - 8,
+        x - leftInset - REACTION_PICKER_WIDTH / 2)),
+      top: Math.max(68, Math.min(windowHeight - topInset - REACTION_PICKER_HEIGHT - 24,
+        y - topInset - 122)),
+    });
+  }, [windowHeight, windowWidth]);
+  const playReactionBurst = useCallback((momentId: string, emoji: string) => {
+    if (reactionBurstTimer.current) clearTimeout(reactionBurstTimer.current);
+    const key = ++reactionBurstSequence.current;
+    setReactionBurst({momentId, emoji, key});
+    reactionBurstTimer.current = setTimeout(() => {
+      setReactionBurst(current => current?.key === key ? null : current);
+      reactionBurstTimer.current = null;
+    }, 1000);
+  }, []);
+  const selectMomentReaction = useCallback(async (momentId: string, reaction: ReactionKey) => {
+    if (!viewerId || reactionSelectionBusy) return;
+    setReactionSelectionBusy(true);
+    try {
+      await toggleMomentReaction(momentId, viewerId, reaction);
+      const {data, error: reactionError} = await supabase.from('moment_reactions')
+        .select('reaction')
+        .eq('moment_id', momentId);
+      if (reactionError) throw reactionError;
+      const counts = new Map<ReactionKey, number>();
+      ((data ?? []) as {reaction: ReactionKey}[]).forEach(item => {
+        counts.set(item.reaction, (counts.get(item.reaction) ?? 0) + 1);
+      });
+      const summary = MOMENT_REACTIONS
+        .map(item => ({key: item.key, emoji: item.emoji, count: counts.get(item.key) ?? 0}))
+        .filter(item => item.count > 0)
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 3);
+      socialRequestRef.current += 1;
+      setSocialByMomentId(current => ({
+        ...current,
+        [momentId]: {...(current[momentId] ?? {posterName: '', reactions: []}), reactions: summary},
+      }));
+      setReactionPickerMomentId(null);
+      setReactionPickerContext(null);
+      setHoveredReactionIndex(-1);
+      const selectedReaction = MOMENT_REACTIONS.find(item => item.key === reaction);
+      if (selectedReaction) playReactionBurst(momentId, selectedReaction.emoji);
+    } catch (reactionError) {
+      setError(`Could not save your reaction: ${err(reactionError)}`);
+      setReactionPickerMomentId(null);
+      setReactionPickerContext(null);
+    } finally {
+      setReactionSelectionBusy(false);
+    }
+  }, [playReactionBurst, reactionSelectionBusy, viewerId]);
+  const saveHoveredReaction = useCallback((index: number, canceled: boolean) => {
+    if (canceled || index < 0 || index >= MOMENT_REACTIONS.length) {
+      setReactionPickerMomentId(null);
+      setReactionPickerContext(null);
+      setHoveredReactionIndex(-1);
+      return;
+    }
+    const reaction = MOMENT_REACTIONS[index];
+    const momentId = reactionPickerMomentId;
+    if (reaction && momentId) void selectMomentReaction(momentId, reaction.key);
+  }, [reactionPickerMomentId, selectMomentReaction]);
+  const updateReactionSummary = useCallback((momentId: string, items: MomentReactionSummary[]) => {
+    socialRequestRef.current += 1;
+    setSocialByMomentId(current => ({
+      ...current,
+      [momentId]: {...(current[momentId] ?? {posterName: '', reactions: []}), reactions: items},
+    }));
+  }, []);
+  const updatePosterLabel = useCallback((momentId: string, name: string) => {
+    socialRequestRef.current += 1;
+    setSocialByMomentId(current => ({
+      ...current,
+      [momentId]: {...(current[momentId] ?? {posterName: '', reactions: []}), posterName: name},
+    }));
+  }, []);
+  const updateCurrentReactionSummary = useCallback((items: MomentReactionSummary[]) => {
+    if (activeMomentId) updateReactionSummary(activeMomentId, items);
+  }, [activeMomentId, updateReactionSummary]);
+  const updateCurrentPosterLabel = useCallback((name: string) => {
+    if (activeMomentId) updatePosterLabel(activeMomentId, name);
+  }, [activeMomentId, updatePosterLabel]);
   const markMomentViewed = useCallback(async (item: GalleryMoment) => {
     if (!viewerId || item.status !== 'uploaded' || item.postedBy === viewerId
       || viewedMomentIdsRef.current.has(item.id)) return;
@@ -784,6 +1259,17 @@ export default function MomentsTab({
         pendingRef.current = next;
         return next;
       });
+      if (captureFlightTimer.current) clearTimeout(captureFlightTimer.current);
+      cancelAnimation(captureFlightProgress);
+      setCaptureFlightUri(persistent.localUri);
+      captureFlightProgress.set(0);
+      captureFlightProgress.set(withTiming(1, {duration: 700}));
+      captureFlightTimer.current = setTimeout(() => setCaptureFlightUri(null), 740);
+      const uploadTimer = setTimeout(() => {
+        captureUploadTimers.current.delete(uploadTimer);
+        void uploadPending(newItem);
+      }, 740);
+      captureUploadTimers.current.add(uploadTimer);
     } catch (saveError) {
       const cleanupErrors: string[] = [];
       if (queuedItem) {
@@ -810,8 +1296,15 @@ export default function MomentsTab({
         setError(`Moment saved, but its temporary image could not be removed: ${err(cleanupError)}`);
       }
     }
-    if (queuedItem) void uploadPending(queuedItem);
-  }, [uploadPending, userId, viewerId]);
+  }, [captureFlightProgress, uploadPending, userId, viewerId]);
+
+  useEffect(() => () => {
+    if (captureFlightTimer.current) clearTimeout(captureFlightTimer.current);
+    if (reactionBurstTimer.current) clearTimeout(reactionBurstTimer.current);
+    captureUploadTimers.current.forEach(timer => clearTimeout(timer));
+    captureUploadTimers.current.clear();
+    cancelAnimation(captureFlightProgress);
+  }, [captureFlightProgress]);
 
   const openCamera = useCallback(async () => {
     if (cameraVisible) return;
@@ -820,6 +1313,7 @@ export default function MomentsTab({
     setCameraReady(false);
     setCameraVisible(true);
     setViewerIndex(null);
+    setReactionPickerMomentId(null);
     try {
       const permission = cameraPermission?.granted ? cameraPermission : await requestCameraPermission();
       if (!permission.granted) {
@@ -913,6 +1407,7 @@ export default function MomentsTab({
       }
       setDeleteTarget(null);
       setViewerIndex(null);
+      setReactionPickerMomentId(null);
     } catch (deleteError) {
       setError(`Could not delete moment: ${err(deleteError)}`);
     } finally {
@@ -940,10 +1435,14 @@ export default function MomentsTab({
       return;
     }
     const page = Math.max(0, Math.min(Math.round(contentOffset.x / width), viewerItems.length - 1));
-    if (page !== viewerIndex) setViewerIndex(current => current === null ? null : page);
+    if (page !== viewerIndex) {
+      setReactionPickerMomentId(null);
+      setHoveredReactionIndex(-1);
+      setViewerIndex(current => current === null ? null : page);
+    }
   };
 
-  const GalleryTile = React.memo(function GalleryTile({item, visibleGallery, tileSize, t, userId, setViewerIndex, refreshViewUrl}: {
+  const GalleryTile = React.memo(function GalleryTile({item, visibleGallery, tileSize, t, userId, setViewerIndex, refreshViewUrl, social, burstEmoji, burstKey, onReactionStart, onReactionHover, onReactionEnd}: {
     item: GalleryMoment;
     visibleGallery: GalleryMoment[];
     tileSize: number;
@@ -951,44 +1450,66 @@ export default function MomentsTab({
     userId: string | undefined;
     setViewerIndex: (index: number) => void;
     refreshViewUrl: (item: GalleryMoment) => void;
+    social?: {posterName: string; reactions: MomentReactionSummary[]};
+    burstEmoji?: string;
+    burstKey?: number;
+    onReactionStart: (item: GalleryMoment, x: number, y: number) => void;
+    onReactionHover: (index: number) => void;
+    onReactionEnd: (index: number, canceled: boolean) => void;
   }) {
     const uri = item.localUri || item.viewUrl || '';
     return (
-      <Pressable
-        accessibilityRole="button"
+      <MomentReactionPressable
+        item={item}
+        screenWidth={windowWidth}
+        screenHeight={windowHeight}
+        size={tileSize}
+        leftInset={insets.left}
+        topInset={insets.top}
         accessibilityLabel={`Moment from ${dateLabel(item.capturedAt)} at ${timeLabel(item.capturedAt)}`}
+        onReactionStart={onReactionStart}
+        onReactionHover={onReactionHover}
+        onReactionEnd={onReactionEnd}
         onPress={() => {
           setViewerScope('all');
           setViewerIndex(visibleGallery.findIndex(moment => moment.id === item.id));
         }}
-        style={[styles.tile, {width: tileSize, height: tileSize, backgroundColor: t.soft}]}
       >
-        {uri ? (
-          <ExpoImage
-            source={{uri, cacheKey: `moment-${userId}-${item.id}`}}
-            style={StyleSheet.absoluteFill}
-            contentFit="cover"
-            cachePolicy="disk"
-            recyclingKey={`${userId}-${item.id}`}
-            priority="low"
-            onError={() => {
-              if (item.status === 'uploaded') void refreshViewUrl(item);
-            }}
-          />
-        ) : (
-          <View style={styles.tilePlaceholder}>
-            <Ionicons name="image-outline" size={25} color={t.muted} />
-          </View>
-        )}
-        {item.status === 'uploading' ? (
-          <View style={styles.uploadOverlay}>
-            <ActivityIndicator color="#FFFFFF" />
-            <Text style={styles.uploadOverlayText}>{item.progress ?? 0}%</Text>
-          </View>
-        ) : item.status === 'failed' ? (
-          <View style={styles.failedOverlay}><Ionicons name="alert-circle" size={23} color="#FFFFFF" /></View>
-        ) : null}
-      </Pressable>
+        <View style={[styles.tile, {width: tileSize, height: tileSize, backgroundColor: t.soft}]}>
+          {uri ? (
+            <ExpoImage
+              source={{uri, cacheKey: `moment-${userId}-${item.id}`}}
+              style={StyleSheet.absoluteFill}
+              contentFit="cover"
+              cachePolicy="disk"
+              recyclingKey={`${userId}-${item.id}`}
+              priority="low"
+              onError={() => {
+                if (item.status === 'uploaded') void refreshViewUrl(item);
+              }}
+            />
+          ) : (
+            <View style={styles.tilePlaceholder}>
+              <Ionicons name="image-outline" size={25} color={t.muted} />
+            </View>
+          )}
+          {item.status === 'uploading' ? (
+            <View style={styles.uploadOverlay}>
+              <ActivityIndicator color="#FFFFFF" />
+              <Text style={styles.uploadOverlayText}>{item.progress ?? 0}%</Text>
+            </View>
+          ) : item.status === 'failed' ? (
+            <View style={styles.failedOverlay}><Ionicons name="alert-circle" size={23} color="#FFFFFF" /></View>
+          ) : null}
+          {item.status === 'uploaded' ? (
+            <>
+              <MomentPosterBadge name={social?.posterName ?? ''} />
+              <MomentReactionBadges reactions={social?.reactions ?? []} />
+              {burstEmoji ? <ReactionBurst key={`${item.id}-${burstKey}`} emoji={burstEmoji} /> : null}
+            </>
+          ) : null}
+        </View>
+      </MomentReactionPressable>
     );
   });
 
@@ -1004,6 +1525,12 @@ export default function MomentsTab({
           userId={userId ?? undefined}
           setViewerIndex={setViewerIndex}
           refreshViewUrl={refreshViewUrl}
+          social={socialByMomentId[moment.id]}
+          burstEmoji={reactionBurst?.momentId === moment.id ? reactionBurst.emoji : undefined}
+          burstKey={reactionBurst?.momentId === moment.id ? reactionBurst.key : undefined}
+          onReactionStart={(target, x, y) => openReactionPicker(target, x, y, 'gallery', insets.left, insets.top)}
+          onReactionHover={setHoveredReactionIndex}
+          onReactionEnd={saveHoveredReaction}
         /></View>
       ))}</View>
     </View>
@@ -1120,6 +1647,13 @@ export default function MomentsTab({
               ) : undefined}
               ListFooterComponent={loading && moments.length > 0 ? <ActivityIndicator color={t.accent} style={{padding: 16}} /> : undefined}
             />
+            <ReactionHoverPicker
+              visible={reactionPickerContext === 'gallery'
+                && visibleGallery.some(item => item.id === reactionPickerMomentId && item.status === 'uploaded')}
+              left={reactionPickerPosition.left}
+              top={reactionPickerPosition.top}
+              hoveredIndex={hoveredReactionIndex}
+            />
           </View>
         </SafeAreaView>
       </Modal>
@@ -1128,9 +1662,19 @@ export default function MomentsTab({
         setCameraVisible(false);
         setCameraReady(false);
         setViewerIndex(null);
+        setReactionPickerMomentId(null);
       }}>
         {cameraVisible ? (
-          <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={styles.cameraScreen}>
+          <SafeAreaView
+            edges={['top', 'left', 'right', 'bottom']}
+            style={styles.cameraScreen}
+            onLayout={event => {
+              const {width, height} = event.nativeEvent.layout;
+              setCameraBounds(current => current.width === width && current.height === height
+                ? current
+                : {width, height});
+            }}
+          >
             <View style={styles.cameraTopBar}>
               <Pressable
                 accessibilityLabel="Close camera"
@@ -1143,18 +1687,32 @@ export default function MomentsTab({
                 <Ionicons name="close" size={25} color="#FFFFFF" />
               </Pressable>
               <Text style={styles.cameraTitle}>New Instant</Text>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Open moments list"
-                onPress={() => {
-                  setCameraVisible(false);
-                  setCameraReady(false);
-                  onOpenGallery();
-                }}
-                hitSlop={10}
-              >
-                <Ionicons name="albums-outline" size={23} color="#FFFFFF" />
-              </Pressable>
+              <View style={styles.cameraTopActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={flashMode === 'on' ? 'Turn flash off' : 'Turn flash on'}
+                  accessibilityState={{selected: flashMode === 'on', disabled: cameraFacing === 'front'}}
+                  disabled={cameraFacing === 'front'}
+                  onPress={() => setFlashMode(current => current === 'on' ? 'off' : 'on')}
+                  hitSlop={10}
+                  style={styles.cameraTopAction}
+                >
+                  <Ionicons name={flashMode === 'on' ? 'flash' : 'flash-off'} size={21} color="#FFFFFF" />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Open moments list"
+                  onPress={() => {
+                    setCameraVisible(false);
+                    setCameraReady(false);
+                    onOpenGallery();
+                  }}
+                  hitSlop={10}
+                  style={styles.cameraTopAction}
+                >
+                  <MomentGridIcon />
+                </Pressable>
+              </View>
             </View>
 
             <View style={styles.cameraStage}>
@@ -1190,29 +1748,6 @@ export default function MomentsTab({
               </View>
             </View>
 
-            <View style={styles.cameraFlashChoices} accessibilityLabel="Camera flash">
-              {FLASH_MODES.map(mode => {
-                const disabled = !cameraReady || capturing || cameraFacing === 'front';
-                return (
-                  <Pressable
-                    key={mode.value}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Flash ${mode.label.toLowerCase()}`}
-                    accessibilityState={{selected: flashMode === mode.value, disabled}}
-                    disabled={disabled}
-                    onPress={() => setFlashMode(mode.value)}
-                    style={[
-                      styles.cameraFlashChoice,
-                      {backgroundColor: flashMode === mode.value ? t.accent : '#1A191E'},
-                      disabled && {opacity: 0.5},
-                    ]}
-                  >
-                    <Text style={styles.cameraFlashChoiceText}>{mode.label}</Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-
             <View style={styles.cameraControls}>
               <Pressable
                 accessibilityRole="button"
@@ -1238,16 +1773,48 @@ export default function MomentsTab({
                 <Ionicons name="camera-reverse-outline" size={22} color="#FFFFFF" />
               </Pressable>
             </View>
+            {captureFlightUri && cameraBounds.width > 0 && cameraBounds.height > 0 ? (
+              <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+                <Animated.View
+                  style={[
+                    styles.captureFlight,
+                    {
+                      left: Math.max(0, (cameraBounds.width - 64) / 2),
+                      top: Math.max(0, (cameraBounds.height - 64) / 2),
+                    },
+                    captureFlightStyle,
+                  ]}
+                >
+                  <ExpoImage
+                    source={{uri: captureFlightUri}}
+                    style={StyleSheet.absoluteFill}
+                    contentFit="cover"
+                    cachePolicy="disk"
+                  />
+                </Animated.View>
+              </View>
+            ) : null}
           </SafeAreaView>
         ) : (
           <SafeAreaView edges={showingPeek ? ['top', 'bottom'] : []} style={styles.viewerScreen}>
             <View style={styles.viewerContent}>
               {showingPeek ? viewerIndex !== null && (
                 <MomentDeck key={peekSessionMoments.map(item => item.id).join('-')} items={peekSessionMoments}
-                  index={currentPage} size={stackSize} userId={userId} refreshViewUrl={refreshViewUrl}
+                  index={currentPage} size={stackSize} userId={userId} screenHeight={windowHeight} topInset={insets.top} refreshViewUrl={refreshViewUrl}
+                  onReactionStart={(x, y) => openReactionPicker(viewerItem, x, y, 'viewer', insets.left, insets.top)}
+                  onReactionHover={setHoveredReactionIndex}
+                  onReactionEnd={saveHoveredReaction}
+                  reactionBurstEmoji={reactionBurst && viewerItem && reactionBurst.momentId === viewerItem.id ? reactionBurst.emoji : null}
+                  reactionBurstKey={reactionBurst?.key ?? 0}
+                  posterName={viewerItem ? socialByMomentId[viewerItem.id]?.posterName ?? '' : ''}
+                  reactionSummary={viewerItem ? socialByMomentId[viewerItem.id]?.reactions ?? [] : []}
                   onSelect={index => {
                     if (peekSessionMoments.length && index === peekSessionMoments.length) void openCamera();
-                    else setViewerIndex(current => current === null ? null : index);
+                    else {
+                      setReactionPickerMomentId(null);
+                      setHoveredReactionIndex(-1);
+                      setViewerIndex(current => current === null ? null : index);
+                    }
                   }} />
               ) : <FlatList
                 ref={viewerListRef}
@@ -1275,12 +1842,21 @@ export default function MomentsTab({
                 ) : undefined}
                 showsHorizontalScrollIndicator={false}
                 renderItem={({item, index}) => (
-                  <Pressable accessibilityRole="button"
-                    accessibilityLabel={index + 1 === viewerItems.length && !hasMore ? 'Open camera' : 'Next photo'}
+                  <MomentReactionPressable
+                    item={item}
+                    screenWidth={windowWidth}
+                    screenHeight={windowHeight}
+                    accessibilityLabel={index + 1 === viewerItems.length && !hasMore
+                      ? 'Open camera'
+                      : `Moment from ${dateLabel(item.capturedAt)} at ${timeLabel(item.capturedAt)}`}
                     onPress={() => advanceGalleryPhoto(index)}
-                    style={{width: windowWidth, flex: 1, justifyContent: 'center', alignItems: 'center'}}>
+                    onReactionStart={(target, x, y) => openReactionPicker(target, x, y, 'viewer', insets.left, insets.top)}
+                    onReactionHover={setHoveredReactionIndex}
+                    onReactionEnd={saveHoveredReaction}
+                  >
                     {item.localUri || item.viewUrl ? (
-                        <View style={[styles.viewerPhotoFrame, {width: viewerPhotoWidth, height: viewerPhotoHeight}]}>
+                        <View style={[styles.viewerPhotoStage, {width: viewerPhotoWidth, height: viewerPhotoHeight}]}>
+                          <View style={[styles.viewerPhotoFrame, {width: viewerPhotoWidth, height: viewerPhotoHeight}]}>
                           <ExpoImage
                             source={{uri: item.localUri || item.viewUrl, cacheKey: `moment-${userId}-${item.id}`}}
                             style={styles.viewerPhoto}
@@ -1290,13 +1866,22 @@ export default function MomentsTab({
                               if (item.status === 'uploaded') void refreshViewUrl(item);
                             }}
                           />
+                            <MomentPosterBadge name={socialByMomentId[item.id]?.posterName ?? ''} />
+                            <MomentReactionBadges reactions={socialByMomentId[item.id]?.reactions ?? []} />
+                          </View>
+                          {reactionBurst && reactionBurst.momentId === item.id ? (
+                            <ReactionBurst key={reactionBurst.key} emoji={reactionBurst.emoji} />
+                          ) : null}
                         </View>
                     ) : <ActivityIndicator color={t.accent} />}
-                  </Pressable>
+                  </MomentReactionPressable>
                 )}
               />}
               <View style={[styles.viewerHeader, showingPeek && styles.stackToolbar]}>
-                <Pressable accessibilityLabel="Close photo viewer" onPress={() => setViewerIndex(null)} hitSlop={12}>
+                <Pressable accessibilityLabel="Close photo viewer" onPress={() => {
+                  setViewerIndex(null);
+                  setReactionPickerMomentId(null);
+                }} hitSlop={12}>
                   <Ionicons name="close" size={27} color={viewerColor} />
                 </Pressable>
                 {viewerItem ? <Text style={styles.viewerDate}>
@@ -1318,6 +1903,8 @@ export default function MomentsTab({
                       ownerId={userId}
                       postedBy={viewerItem.postedBy ?? null}
                       caption={viewerItem.caption}
+                      onReactionSummary={updateCurrentReactionSummary}
+                      onPosterName={updateCurrentPosterLabel}
                     />
                   ) : null}
                   <View style={hasPendingUpload ? styles.pendingViewerActions : styles.viewerActions}>
@@ -1345,6 +1932,8 @@ export default function MomentsTab({
                   </View>
                 </View>
               ) : null}
+              <ReactionHoverPicker visible={viewerReactionPickerVisible} left={reactionPickerPosition.left}
+                top={reactionPickerPosition.top} hoveredIndex={hoveredReactionIndex} />
             </View>
           </SafeAreaView>
         )}
@@ -1423,11 +2012,13 @@ const styles = StyleSheet.create({
   emptyTitle: {fontSize: 17, fontWeight: '700'},
   cameraScreen: {flex: 1, backgroundColor: '#000000', paddingHorizontal: 18},
   cameraTopBar: {height: 54, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  cameraTopActions: {flexDirection: 'row', alignItems: 'center', gap: 8},
+  cameraTopAction: {width: 36, height: 40, alignItems: 'center', justifyContent: 'center'},
+  momentGridIcon: {width: 22, height: 22, flexDirection: 'row', flexWrap: 'wrap', gap: 3},
+  momentGridSquare: {width: 9, height: 9, borderWidth: 1.5, borderColor: '#FFFFFF', borderRadius: 2},
   cameraTitle: {color: '#FFFFFF', fontSize: 16, fontWeight: '700'},
   cameraStage: {flex: 1, alignItems: 'center', justifyContent: 'center'},
-  cameraFlashChoices: {flexDirection: 'row', alignSelf: 'center', gap: 8, paddingVertical: 6},
-  cameraFlashChoice: {minWidth: 56, minHeight: 34, borderRadius: 17, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#FFFFFF66'},
-  cameraFlashChoiceText: {color: '#FFFFFF', fontSize: 12, fontWeight: '700'},
+  captureFlight: {position: 'absolute', width: 64, height: 64, borderRadius: 8, overflow: 'hidden', borderWidth: 1, borderColor: '#FFFFFF', zIndex: 20},
   cameraPreviewFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 68, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#17151B'},
   cameraLoading: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', backgroundColor: '#00000022'},
   cameraErrorOverlay: {...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 9, padding: 24, backgroundColor: '#000000'},
@@ -1444,8 +2035,22 @@ const styles = StyleSheet.create({
   stackToolbar: {backgroundColor: 'transparent'},
   viewerHeader: {position: 'absolute', top: 0, left: 0, right: 0, minHeight: 72, paddingTop: 20, paddingHorizontal: 18, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#00000055'},
   viewerDate: {color: '#FFFFFF', fontSize: 12, fontWeight: '600'},
+  viewerPhotoStage: {position: 'relative', alignItems: 'center', justifyContent: 'center'},
   viewerPhotoFrame: {alignSelf: 'center', overflow: 'hidden', borderRadius: 36, borderWidth: 1, borderColor: '#FFFFFF24', backgroundColor: '#111013'},
   viewerPhoto: {width: '100%', height: '100%'},
+  reactionParticle: {position: 'absolute', fontSize: 34, textShadowColor: '#00000099', textShadowOffset: {width: 0, height: 2}, textShadowRadius: 8},
+  momentPosterBadge: {position: 'absolute', left: 10, top: 10, maxWidth: '76%', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 16, backgroundColor: '#00000099'},
+  momentPosterName: {color: '#FFFFFF', fontSize: 11, fontWeight: '800'},
+  momentReactionBadges: {position: 'absolute', left: 10, bottom: 10, flexDirection: 'row', alignItems: 'center', gap: 5},
+  momentReactionBadge: {minHeight: 27, minWidth: 39, paddingHorizontal: 7, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 4, borderRadius: 14, borderWidth: 1, borderColor: '#FFFFFF55', backgroundColor: '#00000099'},
+  momentReactionEmoji: {fontSize: 14},
+  momentReactionCount: {color: '#FFFFFF', fontSize: 10, fontWeight: '800'},
+  reactionPicker: {position: 'absolute', width: REACTION_PICKER_WIDTH, minHeight: REACTION_PICKER_HEIGHT, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 3, padding: 8, borderRadius: 38, borderWidth: 1, borderColor: '#FFFFFF66', backgroundColor: '#211D27F5', elevation: 18, zIndex: 40},
+  reactionPickerButton: {width: 48, height: 54, alignItems: 'center', justifyContent: 'center', borderRadius: 27},
+  reactionPickerButtonHovered: {backgroundColor: '#FFFFFF26', transform: [{translateY: -10}, {scale: 1.38}]},
+  reactionPickerEmoji: {fontSize: 25},
+  reactionPickerEmojiHovered: {fontSize: 30},
+  reactionPickerLabel: {position: 'absolute', top: -19, paddingHorizontal: 7, paddingVertical: 3, borderRadius: 9, overflow: 'hidden', color: '#FFFFFF', fontSize: 9, fontWeight: '800', backgroundColor: '#000000CC'},
   viewerFooter: {position: 'absolute', bottom: 0, left: 0, right: 0, maxHeight: 320, paddingHorizontal: 20, paddingTop: 18, paddingBottom: 20, backgroundColor: '#000000B8', gap: 12},
   viewerCaption: {color: '#FFFFFF', fontSize: 15, lineHeight: 21},
   viewerActions: {flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', minHeight: 42},

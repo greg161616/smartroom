@@ -51,7 +51,7 @@ export function ReminderService() {
   const handledResponseRef = useRef('');
 
   const openNotification = useCallback(async (data: Record<string, unknown> | undefined) => {
-    if (data?.type === 'moment_shared') {
+    if (data?.type === 'moment_shared' || data?.type === 'moment_reaction' || data?.type === 'moment_comment') {
       const ownerId = typeof data.workspaceOwnerId === 'string' ? data.workspaceOwnerId : '';
       if (ownerId) {
         try {

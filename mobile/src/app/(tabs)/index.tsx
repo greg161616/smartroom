@@ -7,8 +7,9 @@ import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {useDevice} from '../../contexts/DeviceContext';
 import {supabase} from '../../lib/supabase';
-import {Card, MotionButton, Skeleton, cardShadowStyle, cardSurfaceStyle, useTheme} from '../../components/ui';
+import {MotionButton, cardShadowStyle, cardSurfaceStyle, useTheme} from '../../components/ui';
 import {Screen} from '../../components/Screen';
+import {HomeDashboardSkeleton} from '../../components/HomeSkeleton';
 import {Clock} from '../../components/Clock';
 import {AllRelaysToggle, RelayCard} from '../../components/RelayCard';
 import {displayTime12, kindName, manilaDateTime} from '../../lib/automation';
@@ -24,89 +25,6 @@ const modules = [
 ] as const;
 const entrance = FadeInDown.duration(220).reduceMotion(ReduceMotion.System);
 const statusEntrance = FadeIn.duration(180).reduceMotion(ReduceMotion.System);
-
-function HomeLoadingSkeleton() {
-  const t = useTheme();
-  const {clockMode} = useAuth();
-  const card = {...cardSurfaceStyle(t), ...cardShadowStyle(t)};
-
-  const tileSkeletons = (count: number) => Array.from({length: count}, (_, index) => (
-    <View key={index} style={[home.tile, card]}>
-      <Skeleton width={19} height={19} radius={6}/>
-      <Skeleton width="66%" height={15}/>
-      <Skeleton width="48%" height={12}/>
-    </View>
-  ));
-
-  return (
-    <View style={home.dashboard} accessibilityLabel="Loading home dashboard">
-      <Card>
-        <View style={{gap: 14}}>
-          <View style={{alignItems: 'center', gap: 4}}>
-            <Skeleton width={118} height={12}/>
-            <Skeleton width={142} height={15}/>
-          </View>
-          {clockMode === 'digital' ? (
-            <View style={{minHeight: 142, alignItems: 'center', justifyContent: 'center', gap: 4}}>
-              <Skeleton width={208} height={68} radius={10}/>
-              <Skeleton width={92} height={13}/>
-            </View>
-          ) : (
-            <View style={{alignItems: 'center', justifyContent: 'center', paddingVertical: 4}}>
-              <Skeleton width={220} height={220} radius={110}/>
-            </View>
-          )}
-        </View>
-      </Card>
-
-      <View style={[home.row, card]}>
-        <Skeleton width={21} height={21} radius={11}/>
-        <View style={home.grow}>
-          <Skeleton width="46%" height={15}/>
-          <Skeleton width="34%" height={12}/>
-        </View>
-        <Skeleton width={64} height={24} radius={12}/>
-      </View>
-
-      <View style={home.relayRow}>
-        <View style={home.relayList}>
-          {[0, 1].map(key => (
-            <View key={key} style={[home.relaySkeletonCard, card]}>
-              <Skeleton width="72%" height={15}/>
-              <Skeleton width={68} height={68} radius={34}/>
-            </View>
-          ))}
-        </View>
-        <View style={[home.allRelaySkeletonCard, card]}>
-          <Skeleton width={92} height={164} radius={46}/>
-          <Skeleton width={42} height={14}/>
-        </View>
-      </View>
-
-      <View style={home.section}>
-        <Skeleton width={72} height={12}/>
-        <View style={home.grid}>{tileSkeletons(6)}</View>
-      </View>
-
-      <View style={[home.row, card]}>
-        <Skeleton width={20} height={20} radius={6}/>
-        <View style={home.grow}>
-          <Skeleton width={104} height={15}/>
-          <Skeleton width="78%" height={12}/>
-        </View>
-        <Skeleton width={64} height={14}/>
-      </View>
-
-      <View style={[home.row, card]}>
-        <Skeleton width={19} height={19} radius={6}/>
-        <View style={home.grow}>
-          <Skeleton width={126} height={15}/>
-          <Skeleton width="72%" height={12}/>
-        </View>
-      </View>
-    </View>
-  );
-}
 
 export default function Home() {
   const t = useTheme();
@@ -164,7 +82,7 @@ export default function Home() {
   const showDashboard = !iotAllowed || deviceName !== undefined;
 
   return (
-    <Screen title={room} hideUnavailable={!iotAllowed} loadingSkeleton={<HomeLoadingSkeleton/>} header={
+    <Screen title={room} hideUnavailable={!iotAllowed} loadingSkeleton={<HomeDashboardSkeleton/>} header={
       <View style={home.header}>
         <View style={home.grow}>
           <Text accessibilityRole="header" numberOfLines={1} ellipsizeMode="tail" style={[home.room, {color: t.text}]}>

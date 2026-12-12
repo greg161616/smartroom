@@ -9,6 +9,9 @@ const accessMigration = read('../supabase/027.sql');
 const permissionDefaultsMigration = read('../supabase/031.sql');
 const momentMigration = read('../supabase/029.sql');
 const momentEnhancementsMigration = read('../supabase/034.sql');
+const momentFollowupMigration = read('../supabase/035.sql');
+const momentReactionMigration = read('../supabase/036.sql');
+const momentCommentMigration = read('../supabase/037.sql');
 const notificationDeleteMigration = read('../supabase/033.sql');
 const reminderService = read('../mobile/src/components/ReminderService.tsx');
 const sharingPanel = read('../mobile/src/components/NotificationSharing.tsx');
@@ -56,16 +59,35 @@ assert.match(momentMigration, /recipient\.member_id is distinct from new\.posted
 assert.match(momentMigration, /recipient\.shared_notifications_enabled/);
 assert.match(momentMigration, /module_access\.module_key = 'moments'/);
 assert.match(momentMigration, /moment-shared:/);
-const momentsNotificationTrigger = momentEnhancementsMigration.match(
+const momentsNotificationTrigger = momentFollowupMigration.match(
   /create or replace function public\.notify_moment_shared_members[\s\S]*?\n\$\$;/i,
 )?.[0];
 assert.ok(momentsNotificationTrigger, 'Moment notification trigger is updated');
 assert.match(momentsNotificationTrigger, /select new\.user_id as member_id/i);
 assert.doesNotMatch(momentsNotificationTrigger, /shared_notifications_enabled/i);
+assert.match(momentsNotificationTrigger, /select membership\.member_id/i);
+assert.match(momentFollowupMigration, /create or replace function public\.list_moment_member_names/i);
 assert.match(momentEnhancementsMigration, /create trigger moments_notify_shared_members\s+after insert on public\.moments/i);
 assert.match(reminderService, /data\?\.type === 'moment_shared'/);
+assert.match(reminderService, /data\?\.type === 'moment_reaction'/);
+assert.match(reminderService, /data\?\.type === 'moment_comment'/);
 assert.match(reminderService, /await switchWorkspace\(ownerId\)/);
 assert.match(automation, /notification\.data\.type === 'moment_shared'/);
+assert.match(automation, /notification\.data\.type === 'moment_reaction'/);
+assert.match(automation, /notification\.data\.type === 'moment_comment'/);
+assert.match(momentReactionMigration, /'moment_reaction'/);
+assert.match(momentReactionMigration, /after insert or update of reaction on public\.moment_reactions/i);
+assert.match(momentReactionMigration, /v_recipient_id = new\.user_id/);
+assert.match(momentReactionMigration, /new\.source_type not in \([\s\S]*'moment_reaction'/);
+assert.match(momentReactionMigration, /coalesce\(moment\.posted_by, moment\.user_id\)/);
+assert.match(momentReactionMigration, /'path', '\/notes'/);
+assert.match(momentReactionMigration, /'workspaceOwnerId', v_workspace_owner_id/);
+assert.match(momentCommentMigration, /'moment_comment'/);
+assert.match(momentCommentMigration, /after insert on public\.moment_comments/i);
+assert.match(momentCommentMigration, /v_recipient_id = new\.author_id/);
+assert.match(momentCommentMigration, /new\.source_type not in \([\s\S]*'moment_comment'/);
+assert.match(momentCommentMigration, /left\(v_comment_preview, 117\) \|\| '\.\.\.'/);
+assert.match(momentCommentMigration, /'workspaceOwnerId', v_workspace_owner_id/);
 assert.match(notificationDeleteMigration, /grant delete on public\.notifications to authenticated/i);
 assert.match(notificationDeleteMigration, /for delete to authenticated\s+using \(owner_id = \(select auth\.uid\(\)\)\)/i);
 assert.match(automation, /onLongPress=\{\(\) => beginNotificationSelection\(notification\.id\)\}/);

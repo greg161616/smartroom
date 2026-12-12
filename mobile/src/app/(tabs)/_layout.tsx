@@ -9,7 +9,7 @@ import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {DeviceProvider} from '../../contexts/DeviceContext';
 import {useTheme} from '../../components/ui';
-import {StartupSkeleton} from '../../components/Screen';
+import {HomeStartupSkeleton} from '../../components/HomeSkeleton';
 import {ProfileCompletionGate} from '../../components/ProfileCompletionGate';
 import {ReminderService} from '../../components/ReminderService';
 import {supabase} from '../../lib/supabase';
@@ -204,9 +204,9 @@ export default function Layout() {
       }
     }), [stepTab]);
 
-  if (!ready) return <StartupSkeleton />;
+  if (!ready) return <HomeStartupSkeleton />;
   if (!session) return <Redirect href='/login' />;
-  if (workspaceLoading) return <StartupSkeleton />;
+  if (workspaceLoading) return <HomeStartupSkeleton />;
 
   const sceneBackground = background?.kind === 'image' ? 'transparent' : t.bg;
   if (!workspaceOwnerId) {
