@@ -20,8 +20,25 @@ This is an [Expo](https://expo.dev) project created with [`create-expo-app`](htt
 
 1. Apply the pending Supabase migrations through `../supabase/023.sql`, then apply `../supabase/024.sql`. The push pipeline covers app notifications, calendar/workout reminders, and camera-based Instant Moments captures. Gallery imports do not generate capture alerts.
 2. In **Settings → App permissions**, allow notifications. Remote push requires an EAS development or production build; Expo Go does not provide remote push tokens. Configure FCM v1 credentials for Android (`com.smartroom.iot`) and APNs for iOS, then rebuild and reinstall the app.
-3. For invited household members, create a 24-hour code in **Settings → Household notifications**. The other person must accept it and explicitly opt in before receiving any notification types, including attendance and salary. Sharing sends notification content only, not access to the owner's data.
+3. Household notification routing follows the account and module permissions described in [Multiple accounts and workspace access](#multiple-accounts-and-workspace-access). Salary, attendance, workout, and Moments notifications are only shared when the member has both Activity access and access to the source module.
 4. Migration 024 schedules push retries with `pg_cron`/`pg_net`. If Expo push access-token security is enabled, store `expo_push_access_token` in Supabase Vault. Camera captures enqueue after their verified upload completes; event and other scheduled reminders are created by the automation processor.
+
+## Multiple accounts and workspace access
+
+Each person signs in with a separate Supabase Auth account. To enable owner-controlled private modules:
+
+1. Apply `../supabase/027.sql` after `../supabase/026.sql` in the same Supabase project. Migration 027 adds email invitations, default-deny module grants, workspace-aware RLS, and member notification filtering. Do not apply it before migrations 024–026.
+2. In **Supabase → Authentication → URL Configuration → Redirect URLs**, allow the exact native redirect `mobile://invite`. Email authentication must be enabled. Configure SMTP/custom email delivery if the project's default Auth email limits are insufficient.
+3. Deploy the authenticated invitation function from the repository root:
+
+   ```powershell
+   npx --yes supabase@latest functions deploy household-invite --project-ref YOUR_PROJECT_REF
+   ```
+
+4. Build or update the app, then sign in as the workspace owner. In **Settings → Accounts and module access**, invite a member by email. After they follow the emailed link, the owner can independently enable or revoke IoT, Salary, Notes/voice notes, Calendar, Workouts, Moments, Activity/notifications, and Other. Access starts disabled, and only the owner can change grants.
+5. Members can sign in with their existing password or use **Email me a sign-in link** on the login screen. After joining, the app opens the owner's workspace; members do not see their personal workspace data while using that shared workspace. Leaving the last shared workspace returns the account to its own workspace.
+
+The invitation function uses Supabase Auth email delivery and the app's `mobile` deep-link scheme; it does not require Firebase or an additional third-party invite service. The existing private R2 configuration is still required for Moments. Apply the migration and deploy the functions only to the project configured by the app's `EXPO_PUBLIC_SUPABASE_URL`.
 
 ## In-app app updates
 

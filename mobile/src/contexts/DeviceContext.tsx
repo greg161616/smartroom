@@ -8,6 +8,7 @@ import {createLiveSync,type LiveState} from '../lib/liveSync';
 import {isDeviceOnline,nextDeadline,SECTIONS,type RefreshSection} from '../lib/liveModel';
 import {err} from '../components/ui';
 import {useAuth} from './AppContext';
+import {useWorkspace} from './WorkspaceContext';
 let channelSequence=0;
 export type Mutate=(fn:()=>Promise<unknown>,sections?:readonly RefreshSection[])=>Promise<void>;
 
@@ -25,17 +26,24 @@ function isCachedSnapshot(value:unknown):value is Snapshot{
 
 function useController(){
  const {session}=useAuth();
+ const {workspaceOwnerId,isWorkspaceOwner,canAccess}=useWorkspace();
+ const userId=session?.user.id;
+ const iotAllowed=canAccess('iot');
+ const workspaceAvailable=Boolean(userId&&workspaceOwnerId&&iotAllowed);
  const [data,setData]=useState<Snapshot|null>(null);
  const [live,setLive]=useState<LiveState>({connection:'connecting',error:'',loading:true});
  const [busy,setBusy]=useState(false),[now,setNow]=useState(Date.now);
  const dataRef=useRef<Snapshot|null>(null),runtime=useRef<ReturnType<typeof createLiveSync>|null>(null),write=useRef(false);
- const userId=session?.user.id;
- const cacheKey=userId?`smartroom-device-snapshot-v1:${userId}`:null;
+ const cacheKey=userId&&workspaceOwnerId?`smartroom-device-snapshot-v1:${userId}:${workspaceOwnerId}`:null;
  useEffect(()=>{
+  if(!workspaceAvailable||!userId||!workspaceOwnerId){
+   dataRef.current=null;
+   return;
+  }
   let alive=true,appActive=(AppState.currentState??'active')==='active',hydrated=false,cacheErrorShown=false;
   let cacheWrites=Promise.resolve();
   const manager=createLiveSync({
-   discover:api.discover,fetchLive:api.fetchLive,fetchRoom:api.fetchRoom,fetchParts:api.fetchParts,
+   discover:()=>api.discover(workspaceOwnerId,isWorkspaceOwner),fetchLive:api.fetchLive,fetchRoom:api.fetchRoom,fetchParts:api.fetchParts,
    subscribe(id,onSignal,onStatus){
     // The filter restricts the device; RLS independently checks the signed-in owner.
     // Unique topic names prevent an old asynchronous channel removal affecting a new join.
@@ -81,7 +89,7 @@ function useController(){
    if(appActive)manager.start();else manager.pause();
   })();
   return()=>{alive=false;app.remove();runtime.current=null;manager.dispose();};
- },[cacheKey]);
+ },[cacheKey,userId,workspaceOwnerId,isWorkspaceOwner,workspaceAvailable]);
  // Deadline updates are local. No periodic REST request or global one-second clock.
  useEffect(()=>{
   if(live.connection==='paused')return;
@@ -100,13 +108,19 @@ function useController(){
   catch(e){if(runtime.current===manager)Alert.alert('Operation failed',err(e));}
   finally{write.current=false;if(runtime.current===manager)setBusy(false);}
  },[]);
- const cloudReady=live.connection==='live'&&!live.error;
- const online=cloudReady&&isDeviceOnline(data?.device.last_seen,now);
+ const visibleData=workspaceAvailable?data:null;
+ const visibleLive=useMemo<LiveState>(()=>workspaceAvailable?live:{
+  connection:'paused',
+  error:workspaceOwnerId?'IoT access is not enabled for this workspace.':'',
+  loading:false,
+ },[workspaceAvailable,workspaceOwnerId,live]);
+ const cloudReady=visibleLive.connection==='live'&&!visibleLive.error;
+ const online=cloudReady&&isDeviceOnline(visibleData?.device.last_seen,now);
  const control=useCallback((channel:number,state:boolean)=>{
   const snapshot=dataRef.current;
   if(snapshot&&runtime.current?.canWrite()&&isDeviceOnline(snapshot.device.last_seen,Date.now()))void mutate(()=>api.requestLights(snapshot.device.id,channel,state),['commands','schedules']);
  },[mutate]);
- return useMemo(()=>({data,error:live.error,loading:live.loading,busy,now,load,mutate,online,control,disabled:busy||!online,cloudReady,connection:live.connection}),[data,live,busy,now,load,mutate,online,control,cloudReady]);
+ return useMemo(()=>({data:visibleData,error:visibleLive.error,loading:visibleLive.loading,busy,now,load,mutate,online,control,disabled:busy||!online,cloudReady,connection:visibleLive.connection}),[visibleData,visibleLive,busy,now,load,mutate,online,control,cloudReady]);
 }
 type DeviceState=ReturnType<typeof useController>;
 

@@ -6,6 +6,7 @@ import {Tabs, Redirect, useRouter, useSegments} from 'expo-router';
 import {Ionicons} from '@expo/vector-icons';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {DeviceProvider} from '../../contexts/DeviceContext';
 import {useTheme} from '../../components/ui';
 import {StartupSkeleton} from '../../components/Screen';
@@ -33,15 +34,17 @@ type TabBarProps = {
 
 function FloatingTabBar({state, navigation}: TabBarProps) {
   const t = useTheme();
-  const {isDark, session} = useAuth();
+  const {isDark} = useAuth();
+  const {workspaceOwnerId, canAccess} = useWorkspace();
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const {width} = useWindowDimensions();
   const [unreadCount, setUnreadCount] = useState(0);
-  const userId = session?.user.id;
+  const userId = workspaceOwnerId;
+  const activityAllowed = canAccess('activity');
 
   useEffect(() => {
-    if (!userId) {
+    if (!userId || !activityAllowed) {
       return;
     }
     let active = true;
@@ -65,7 +68,7 @@ function FloatingTabBar({state, navigation}: TabBarProps) {
       clearInterval(interval);
       void supabase.removeChannel(channel);
     };
-  }, [userId]);
+  }, [activityAllowed, userId]);
 
   const bottomOffset = Math.max(insets.bottom, 14);
   const barWidth = Math.min(360, Math.max(210, width - 24));
@@ -139,7 +142,7 @@ function FloatingTabBar({state, navigation}: TabBarProps) {
                 }}
               >
                 <Ionicons name={focused ? meta.active : meta.inactive} color={color} size={22} />
-                {route.name === 'activity' && userId && unreadCount > 0 ? (
+                {route.name === 'activity' && userId && activityAllowed && unreadCount > 0 ? (
                   <View style={{
                     position: 'absolute',
                     top: 0,
@@ -169,6 +172,13 @@ const VISIBLE_TABS = ['index', 'notes', 'calendar', 'activity', 'settings'] as c
 
 export default function Layout() {
   const {session, ready, background} = useAuth();
+  const {
+    workspaceOwnerId,
+    workspaces,
+    loading: workspaceLoading,
+    error: workspaceError,
+    refreshWorkspaces,
+  } = useWorkspace();
   const t = useTheme();
   const router = useRouter();
   const segments = useSegments();
@@ -195,14 +205,29 @@ export default function Layout() {
 
   if (!ready) return <StartupSkeleton />;
   if (!session) return <Redirect href='/login' />;
+  if (workspaceLoading) return <StartupSkeleton />;
 
   const sceneBackground = background?.kind === 'image' ? 'transparent' : t.bg;
+  if (!workspaceOwnerId) {
+    return (
+      <View style={{flex: 1, justifyContent: 'center', padding: 24, gap: 12, backgroundColor: sceneBackground}}>
+        <Text style={{color: t.text, fontSize: 18, fontWeight: '700'}}>Workspace unavailable</Text>
+        <Text style={{color: t.muted}}>{workspaceError || 'Your workspace could not be loaded.'}</Text>
+        <Pressable onPress={() => void refreshWorkspaces()} style={{paddingVertical: 12}}>
+          <Text style={{color: t.accent, fontWeight: '700'}}>Try again</Text>
+        </Pressable>
+      </View>
+    );
+  }
+  const activeWorkspace = workspaces.find(item => item.owner_id === workspaceOwnerId);
+  const workspaceKey = `${workspaceOwnerId}:${activeWorkspace?.modules.join(',') ?? ''}`;
 
   return (
-    <DeviceProvider key={session.user.id}>
+    <DeviceProvider key={workspaceKey}>
       <GestureDetector gesture={tabSwipe}>
         <View style={{flex: 1}}>
           <Tabs
+            key={workspaceKey}
             tabBar={props => <FloatingTabBar {...(props as unknown as TabBarProps)} />}
             screenOptions={{
               headerShown: false,

@@ -21,6 +21,7 @@ import * as FileSystem from 'expo-file-system/legacy';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {cardSurfaceStyle, contrastOn, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {todayInManila} from '../../lib/calendarModel';
@@ -309,9 +310,11 @@ function ActionButton({
 
 export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}) {
   const t = useTheme();
-  const {session, background} = useAuth();
+  const {background} = useAuth();
+  const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
-  const ownerId = session?.user.id;
+  const ownerId = workspaceOwnerId;
+  const salaryAllowed = canAccess('salary');
   const [settings, setSettings] = useState<SalarySettings | null>(null);
   const [draft, setDraft] = useState<SettingsDraft>(emptySettings);
   const [periods, setPeriods] = useState<SalaryPeriod[]>([]);
@@ -334,7 +337,10 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
   const [previewProofUrl, setPreviewProofUrl] = useState('');
 
   const loadData = useCallback(async (background = false) => {
-    if (!ownerId) {
+    if (!ownerId || !salaryAllowed) {
+      setSettings(null);
+      setPeriods([]);
+      setDeals([]);
       setLoading(false);
       return;
     }
@@ -356,7 +362,8 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
           todayInManila(),
           loadedSettings.cutoff_anchor,
         );
-        const refreshed = await supabase.rpc('refresh_salary_period', {
+        const refreshed = await supabase.rpc('refresh_salary_period_for_workspace', {
+          p_owner_id: ownerId,
           p_start_date: currentRange.start_date,
           p_end_date: currentRange.end_date,
         });
@@ -401,7 +408,7 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
     } finally {
       setLoading(false);
     }
-  }, [ownerId]);
+  }, [ownerId, salaryAllowed]);
 
   useFocusEffect(useCallback(() => {
     void loadData();
@@ -631,7 +638,8 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
     setSaving(true);
     setActionError('');
     try {
-      const result = await supabase.rpc('refresh_salary_period', {
+      const result = await supabase.rpc('refresh_salary_period_for_workspace', {
+        p_owner_id: ownerId,
         p_start_date: currentRange.start_date,
         p_end_date: currentRange.end_date,
       });
@@ -763,6 +771,17 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
 
   async function refresh() {
     await loadData(true);
+  }
+
+  if (!salaryAllowed) {
+    return (
+      <View style={{flex: 1, justifyContent: 'center', padding: 24, backgroundColor: screenBg}}>
+        <Text style={{color: t.text, fontSize: 18, fontWeight: '700'}}>Salary access is disabled</Text>
+        <Text style={{color: t.muted, marginTop: 8}}>
+          Ask the workspace owner to enable this module for your account.
+        </Text>
+      </View>
+    );
   }
 
   const pageContent = (

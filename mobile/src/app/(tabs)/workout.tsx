@@ -19,6 +19,7 @@ import {SafeAreaView} from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import {setAudioModeAsync, useAudioPlayer} from 'expo-audio';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {cardSurfaceStyle, contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {manilaDateTime} from '../../lib/automation';
@@ -541,9 +542,11 @@ export default function WorkoutPage({
   initialRoutineName?: string;
 } = {}) {
   const t = useTheme();
-  const {session, background} = useAuth();
+  const {background} = useAuth();
+  const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
-  const userId = session?.user.id;
+  const userId = workspaceOwnerId;
+  const workoutsAllowed = canAccess('workouts');
   const [section, setSection] = useState<Section>(
     initialRoutineId?.startsWith('template:') || (!initialRoutineId && !initialRoutineName)
       ? 'discover'
@@ -614,7 +617,13 @@ export default function WorkoutPage({
   }, []);
 
   const loadData = useCallback(async () => {
-    if (!userId) return;
+    if (!userId || !workoutsAllowed) {
+      setCustomRoutines([]);
+      setSessions([]);
+      setSchedules([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setLoadError('');
     let cachedExercises = BUNDLED_EXERCISES;
@@ -719,7 +728,7 @@ export default function WorkoutPage({
     } finally {
       setLoading(false);
     }
-  }, [userId]);
+  }, [userId, workoutsAllowed]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
@@ -1024,7 +1033,8 @@ export default function WorkoutPage({
     }
     setRoutineSaving(true);
     try {
-      const {error} = await supabase.rpc('save_workout_plan', {
+      const {error} = await supabase.rpc('save_workout_plan_for_workspace', {
+        p_owner_id: userId,
         p_plan_id: editingRoutine?.planId ?? null,
         p_name: draft.name.trim(),
         p_description: 'Custom bodyweight routine.',
@@ -1188,6 +1198,16 @@ export default function WorkoutPage({
   const startSelected = (routine: WorkoutRoutine) => {
     void startWorkout(routine);
   };
+  if (!workoutsAllowed) {
+    return (
+      <View style={[styles.screen, {backgroundColor: screenBg, flex: 1, justifyContent: 'center', padding: 24}]}>
+        <Text style={{color: t.text, fontSize: 18, fontWeight: '700'}}>Workouts access is disabled</Text>
+        <Text style={[styles.mutedText, {color: t.muted, marginTop: 8}]}>
+          Ask the workspace owner to enable this module for your account.
+        </Text>
+      </View>
+    );
+  }
   const currentStep = player?.steps[player.stepIndex];
   const workoutProgress = player
     ? Math.min(100, Math.round(((player.stepIndex + (player.phase === 'rest' ? 1 : 0)) / player.steps.length) * 100))

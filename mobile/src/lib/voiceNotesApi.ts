@@ -167,12 +167,13 @@ function isVoiceNoteStatus(value: unknown): value is VoiceNoteRecord['status'] {
 }
 
 export async function processVoiceNote(
+  ownerId: string,
   noteId: string,
   regenerateSummary = false,
 ): Promise<{inProgress: boolean; note: {id: string; status: VoiceNoteRecord['status']}}> {
   const {data, error} = await supabase.functions.invoke<{id?: unknown; status?: unknown}>(
     'voice-notes-process',
-    {body: {noteId, ...(regenerateSummary ? {regenerateSummary: true} : {})}},
+    {body: {ownerId, noteId, ...(regenerateSummary ? {regenerateSummary: true} : {})}},
   );
   if (error) {
     throw new Error(await functionErrorMessage(error));

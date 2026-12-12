@@ -13,11 +13,10 @@ import {
 } from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {isRunningInExpoGo} from 'expo';
 import * as Notifications from 'expo-notifications';
-import {AndroidImportance} from 'expo-notifications';
 import {useRouter} from 'expo-router';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {cardSurfaceStyle, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {manilaDateTime, parseManila} from '../../lib/automation';
@@ -209,7 +208,13 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const t = useTheme();
   const router = useRouter();
   const {session, background} = useAuth();
-  const userId = session?.user.id;
+  const {workspaceOwnerId, canAccess} = useWorkspace();
+  const userId = workspaceOwnerId;
+  const accountUserId = session?.user.id;
+  const activityAllowed = canAccess('activity');
+  const calendarAllowed = canAccess('calendar');
+  const workoutsAllowed = canAccess('workouts');
+  const salaryAllowed = canAccess('salary');
   const [automations, setAutomations] = useState<AutomationRow[]>([]);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
   const [failedDeliveryCount, setFailedDeliveryCount] = useState(0);
@@ -234,33 +239,42 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   });
 
   const loadData = useCallback(async () => {
-    if (!userId) return;
+    if (!userId || !accountUserId || !activityAllowed) {
+      setAutomations([]);
+      setNotifications([]);
+      setRecentWorkouts([]);
+      setUpcoming([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
       const [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult, recentWorkoutResult] =
         await Promise.all([
           supabase.from('automations').select('*').eq('owner_id', userId).order('next_run_at', {ascending: true}),
-          supabase.from('notifications').select('*').eq('owner_id', userId).order('created_at', {ascending: false}).limit(150),
-          supabase.from('notification_preferences').select('*').eq('user_id', userId).maybeSingle(),
-          supabase.from('event_reminders').select('id,event_id,offset_minutes,enabled').eq('owner_id', userId).eq('enabled', true),
-          supabase.from('workout_schedules')
+          supabase.from('notifications').select('*').eq('owner_id', accountUserId).order('created_at', {ascending: false}).limit(150),
+          supabase.from('notification_preferences').select('*').eq('user_id', accountUserId).maybeSingle(),
+          calendarAllowed
+            ? supabase.from('event_reminders').select('id,event_id,offset_minutes,enabled').eq('owner_id', userId).eq('enabled', true)
+            : Promise.resolve(null),
+          workoutsAllowed ? supabase.from('workout_schedules')
             .select('id,owner_id,plan_id,routine_name,frequency,weekday,scheduled_time,timezone,enabled,reminder_enabled,reminder_offset_minutes,browser_notifications,next_reminder_at,created_at')
-            .eq('owner_id', userId).eq('enabled', true).eq('reminder_enabled', true),
+            .eq('owner_id', userId).eq('enabled', true).eq('reminder_enabled', true) : Promise.resolve(null),
           supabase.from('notification_deliveries')
-            .select('notification_id,error').eq('owner_id', userId).eq('status', 'failed'),
-          supabase.from('salary_settings')
+            .select('notification_id,error').eq('owner_id', accountUserId).eq('status', 'failed'),
+          salaryAllowed ? supabase.from('salary_settings')
             .select('cutoff_frequency,cutoff_anchor')
-            .eq('owner_id', userId).maybeSingle(),
-          supabase.from('workout_sessions')
+            .eq('owner_id', userId).maybeSingle() : Promise.resolve(null),
+          workoutsAllowed ? supabase.from('workout_sessions')
             .select('id,routine_name,started_at,duration_seconds')
             .eq('owner_id', userId).eq('status', 'completed')
-            .order('started_at', {ascending: false}).limit(5),
+            .order('started_at', {ascending: false}).limit(5) : Promise.resolve(null),
         ]);
       for (const result of [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult, recentWorkoutResult]) {
-        if (result.error) throw result.error;
+        if (result?.error) throw result.error;
       }
-      setRecentWorkouts((recentWorkoutResult.data ?? []) as RecentWorkout[]);
+      setRecentWorkouts((recentWorkoutResult?.data ?? []) as RecentWorkout[]);
 
       const automationRows = (automationResult.data ?? []) as AutomationRow[];
       const failedDeliveries = (deliveryResult.data ?? []) as {notification_id: string; error: string | null}[];
@@ -293,7 +307,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         setPreferences(DEFAULT_PREFERENCES);
       }
 
-      const reminders = eventReminderResult.data ?? [];
+      const reminders = eventReminderResult?.data ?? [];
       const eventsById = new Map<string, CalendarEvent>();
       if (reminders.length) {
         const {data: eventData, error: eventError} = await supabase.from('calendar_events')
@@ -317,7 +331,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           time: Math.max(now, start - reminder.offset_minutes * 60_000),
         });
       }
-      for (const schedule of (workoutResult.data ?? []) as WorkoutCalendarSchedule[]) {
+      for (const schedule of (workoutResult?.data ?? []) as WorkoutCalendarSchedule[]) {
         const occurrence = nextWorkoutOccurrence(schedule, new Date(now));
         sources.push({
           id: `workout:${schedule.id}`,
@@ -340,7 +354,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           const next = getNextAttendanceReminder(now, weekdays, time);
           if (next !== null) sources.push({id: `attendance:${title}`, title, source: 'Attendance', time: next});
         }
-        if (preferenceRow.salary_cutoff_enabled === true && salarySettingResult.data) {
+        if (salaryAllowed && preferenceRow.salary_cutoff_enabled === true && salarySettingResult?.data) {
           const settings = salarySettingResult.data as {
             cutoff_frequency: CutoffFrequency;
             cutoff_anchor: string | null;
@@ -364,13 +378,13 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         }
       }
       setUpcoming(sources.sort((a, b) => a.time - b.time).slice(0, 8));
-      setSourceCounts({calendar: reminders.length, workout: (workoutResult.data ?? []).length});
+      setSourceCounts({calendar: reminders.length, workout: (workoutResult?.data ?? []).length});
     } catch (loadError) {
       setError(err(loadError));
     } finally {
       setLoading(false);
     }
-  }, [userId]);
+  }, [accountUserId, activityAllowed, calendarAllowed, salaryAllowed, userId, workoutsAllowed]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
@@ -388,7 +402,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   }), [automations, failedDeliveryCount, notifications, upcoming]);
 
   const persistPreferences = async (value: NotificationPreferences) => {
-    if (!userId) return;
+    if (!accountUserId) return;
     const timeFields = [
       value.time_in_reminder_time,
       value.time_out_reminder_time,
@@ -403,7 +417,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
       throw new Error('Days before cutoff must be a whole number from 0 to 30.');
     }
     const {error: saveError} = await supabase.from('notification_preferences').upsert({
-      user_id: userId,
+      user_id: accountUserId,
       browser_notifications: value.browser_notifications,
       sound_enabled: value.sound_enabled,
       attendance_weekdays: value.attendance_weekdays,
@@ -435,14 +449,6 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         Alert.alert('Device notifications', 'Push notifications are delivered on mobile devices.');
         return;
       }
-      if (Platform.OS === 'android' && !isRunningInExpoGo()) {
-        try {
-          await Notifications.setNotificationChannelAsync('default', {
-            name: 'SmartRoom Reminders',
-            importance: AndroidImportance.HIGH,
-          });
-        } catch {}
-      }
       const permission = await Notifications.requestPermissionsAsync();
       if (permission.status !== 'granted') {
         Alert.alert('Permission not granted', 'Enable notifications in your device settings to receive push reminders.');
@@ -471,7 +477,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const saveAutomation = async () => {
-    if (!userId || !draft.title.trim() || !draft.body.trim()) {
+    if (!userId || !activityAllowed || !draft.title.trim() || !draft.body.trim()) {
       setError('Enter a title and reminder message.');
       return;
     }
@@ -566,6 +572,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     notification: NotificationRow,
     action: 'read' | 'dismiss' | 'complete' | 'snooze',
   ) => {
+    if (!accountUserId) return;
     const update = action === 'snooze'
       ? {status: 'snoozed', snoozed_until: new Date(Date.now() + 15 * 60_000).toISOString(), read_at: null}
       : action === 'complete'
@@ -574,7 +581,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           ? {status: 'dismissed', read_at: new Date().toISOString()}
           : {read_at: new Date().toISOString()};
     const {error: updateError} = await supabase.from('notifications').update(update)
-      .eq('id', notification.id).eq('owner_id', userId);
+      .eq('id', notification.id).eq('owner_id', accountUserId);
     if (updateError) setError(updateError.message);
     else void loadData();
   };
@@ -621,6 +628,15 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const setTime = (key: 'time_in_reminder_time' | 'time_out_reminder_time' | 'missing_attendance_reminder_time' | 'salary_reminder_time', value: string) => {
     setPreferences(current => ({...current, [key]: value}));
   };
+
+  if (!activityAllowed) {
+    return (
+      <SafeAreaView edges={['top', 'left', 'right']} style={{flex: 1, justifyContent: 'center', padding: 24, backgroundColor: background?.kind === 'image' ? 'transparent' : t.bg}}>
+        <Text style={{color: t.text, fontSize: 18, fontWeight: '700'}}>Activity access is disabled</Text>
+        <Text style={{color: t.muted, marginTop: 8}}>Ask the workspace owner to enable this module for your account.</Text>
+      </SafeAreaView>
+    );
+  }
 
   const dashboardContent = (
     <>

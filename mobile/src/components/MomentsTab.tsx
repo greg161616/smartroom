@@ -25,7 +25,8 @@ import * as ImageManipulator from 'expo-image-manipulator';
 import * as ImagePicker from 'expo-image-picker';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useAuth} from '../contexts/AppContext';
-import {contrastOn, useTheme, err} from './ui';
+import {useWorkspace} from '../contexts/WorkspaceContext';
+import {useTheme, err} from './ui';
 import {supabase} from '../lib/supabase';
 import {momentsApi, uploadMomentImage} from '../lib/momentsApi';
 import {
@@ -347,8 +348,10 @@ export default function MomentsTab({
   cameraTrigger?: number;
 }) {
   const t = useTheme();
-  const {session, background} = useAuth();
-  const userId = session?.user.id;
+  const {background} = useAuth();
+  const {workspaceOwnerId, canAccess} = useWorkspace();
+  const userId = workspaceOwnerId;
+  const momentsAllowed = canAccess('moments');
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const {width: windowWidth, height: windowHeight} = useWindowDimensions();
   const gridWidth = Math.max(180, Math.min(windowWidth, 760) - 36);
@@ -402,12 +405,13 @@ export default function MomentsTab({
   }, []);
 
   const uploadPending = useCallback(async (item: PendingMoment) => {
-    if (!userId || uploadLocksRef.current.has(item.id)) return;
+    if (!userId || !momentsAllowed || uploadLocksRef.current.has(item.id)) return;
     const generation = generationRef.current;
     uploadLocksRef.current.add(item.id);
     updatePending(item.id, {status: 'uploading', progress: 0, error: undefined});
     try {
       const upload = await momentsApi<UploadUrlResult>('/api/moments/upload-url', {
+        ownerId: userId,
         momentId: item.id,
         mimeType: item.mimeType,
         fileSize: item.fileSize,
@@ -423,6 +427,7 @@ export default function MomentsTab({
         });
       }
       const verified = await momentsApi<VerifyResult>('/api/moments/verify', {
+        ownerId: userId,
         momentId: item.id,
         objectKey: upload.objectKey,
         uploadKey: upload.uploadKey,
@@ -461,10 +466,10 @@ export default function MomentsTab({
     } finally {
       uploadLocksRef.current.delete(item.id);
     }
-  }, [updatePending, userId]);
+  }, [momentsAllowed, updatePending, userId]);
 
   const loadPage = useCallback(async (reset = false) => {
-    if (!userId) return;
+    if (!userId || !momentsAllowed) return;
     if (reset && loadingRef.current) {
       requestGenerationRef.current += 1;
       loadingRef.current = false;
@@ -487,7 +492,10 @@ export default function MomentsTab({
       if (queryError) throw queryError;
       const records = (data ?? []) as MomentRecord[];
       const signed = records.length
-        ? await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {objectKeys: records.map(record => record.object_key)})
+        ? await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {
+          ownerId: userId,
+          objectKeys: records.map(record => record.object_key),
+        })
         : {urls: {}};
       const page = records.map(record => recordToGallery(record, signed.urls[record.object_key]?.url ?? ''));
       if (requestGeneration !== requestGenerationRef.current) return;
@@ -509,7 +517,7 @@ export default function MomentsTab({
         setRefreshing(false);
       }
     }
-  }, [userId]);
+  }, [momentsAllowed, userId]);
 
   useEffect(() => {
     generationRef.current += 1;
@@ -518,9 +526,7 @@ export default function MomentsTab({
     loadingRef.current = false;
     offsetRef.current = 0;
     hasMoreRef.current = true;
-    if (!userId) {
-      return;
-    }
+    if (!userId || !momentsAllowed) return;
     const timeout = setTimeout(() => {
       if (generation === generationRef.current) void loadPage(true);
     }, 0);
@@ -541,16 +547,17 @@ export default function MomentsTab({
       clearTimeout(timeout);
       if (Platform.OS === 'web') restoredUris.forEach(uri => URL.revokeObjectURL(uri));
     };
-  }, [loadPage, uploadPending, userId]);
+  }, [loadPage, momentsAllowed, uploadPending, userId]);
 
   useEffect(() => {
-    if (galleryVisible && userId) {
+    if (galleryVisible && userId && momentsAllowed) {
       offsetRef.current = 0;
       hasMoreRef.current = true;
-      setHasMore(true);
-      void loadPage(true);
+      const timeout = setTimeout(() => void loadPage(true), 0);
+      return () => clearTimeout(timeout);
     }
-  }, [galleryVisible, loadPage, userId]);
+    return undefined;
+  }, [galleryVisible, loadPage, momentsAllowed, userId]);
 
   const retryQueued = useCallback(() => {
     pendingRef.current
@@ -768,7 +775,7 @@ export default function MomentsTab({
     if (!item.objectKey || urlRefreshLocksRef.current.has(item.id)) return;
     urlRefreshLocksRef.current.add(item.id);
     try {
-      const result = await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {objectKeys: [item.objectKey]});
+      const result = await momentsApi<ViewUrlsResult>('/api/moments/view-urls', {ownerId: userId, objectKeys: [item.objectKey]});
       const viewUrl = result.urls[item.objectKey]?.url;
       if (!viewUrl) throw new Error('The server did not return a view URL.');
       setMoments(current => current.map(moment => moment.id === item.id ? {...moment, viewUrl} : moment));
@@ -777,7 +784,7 @@ export default function MomentsTab({
     } finally {
       urlRefreshLocksRef.current.delete(item.id);
     }
-  }, []);
+  }, [userId]);
 
   const removeMoment = async () => {
     if (!userId || !deleteTarget || busyAction) return;
@@ -785,7 +792,7 @@ export default function MomentsTab({
     setBusyAction(target.id);
     try {
       if (target.status === 'uploaded') {
-        await momentsApi('/api/moments/delete', {momentId: target.id}, 'DELETE');
+        await momentsApi('/api/moments/delete', {ownerId: userId, momentId: target.id}, 'DELETE');
         offsetRef.current = Math.max(0, offsetRef.current - 1);
         setMoments(current => current.filter(moment => moment.id !== target.id));
       } else {
@@ -887,7 +894,7 @@ export default function MomentsTab({
           visibleGallery={visibleGallery}
           tileSize={tileSize}
           t={t}
-          userId={userId}
+          userId={userId ?? undefined}
           setViewerIndex={setViewerIndex}
           refreshViewUrl={refreshViewUrl}
         /></View>
@@ -895,7 +902,7 @@ export default function MomentsTab({
     </View>
   );
 
-  if (!userId) return null;
+  if (!userId || !momentsAllowed) return null;
 
   return (
     <>

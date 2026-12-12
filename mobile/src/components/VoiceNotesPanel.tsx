@@ -245,7 +245,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
       })();
       let result: Awaited<ReturnType<typeof processVoiceNote>>;
       try {
-        result = await processVoiceNote(item.id);
+        result = await processVoiceNote(userId, item.id);
       } finally {
         keepPolling = false;
         await statusPoller;
@@ -543,7 +543,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
       ? {...item, status: 'summarizing', error_message: null}
       : item));
     try {
-      const result = await processVoiceNote(detail.id, true);
+      const result = await processVoiceNote(userId, detail.id, true);
       let updated: VoiceNoteRecord | null = null;
       for (let attempt = 0; attempt < (result.inProgress ? 100 : 1); attempt += 1) {
         const {data, error} = await supabase.from('voice_notes').select('*')

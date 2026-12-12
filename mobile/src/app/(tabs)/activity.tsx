@@ -2,6 +2,7 @@ import React, {useState} from 'react';
 import {Pressable, Text, View} from 'react-native';
 import {useLocalSearchParams} from 'expo-router';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {useDevice} from '../../contexts/DeviceContext';
 import {Screen} from '../../components/Screen';
 import {Activity} from '../../components/Activity';
@@ -14,6 +15,9 @@ type ActivitySection = 'device' | 'notifications';
 function PageContent({initialSection}: {initialSection: ActivitySection}) {
  const t=useTheme();
  const {background}=useAuth();
+ const {canAccess}=useWorkspace();
+ const activityAllowed=canAccess('activity');
+ const iotAllowed=canAccess('iot');
  const relays=useDevice(s=>s.data?.relays);
  const commands=useDevice(s=>s.data?.commands);
  const logs=useDevice(s=>s.data?.logs);
@@ -31,6 +35,7 @@ function PageContent({initialSection}: {initialSection: ActivitySection}) {
      ['notifications','Notifications & reminders'],
      ['device','Device activity'],
     ] as const).map(([id,label])=>{
+     if(id==='notifications'&&!activityAllowed||id==='device'&&!iotAllowed)return null;
      const active=section===id;
      return <Pressable key={id} accessibilityRole="tab" accessibilityState={{selected:active}} onPress={()=>setSection(id)}
       style={{flex:1,minHeight:42,paddingHorizontal:9,paddingVertical:9,borderRadius:11,alignItems:'center',justifyContent:'center',backgroundColor:active?`${t.accent}24`:t.soft,borderWidth:1,borderColor:active?`${t.accent}66`:t.line}}>
@@ -40,15 +45,26 @@ function PageContent({initialSection}: {initialSection: ActivitySection}) {
    </View>
   </View>
  );
+ if(!activityAllowed&&!iotAllowed){
+  return <Screen title="Activity" header={header}>
+   <Text style={{color:t.text,fontSize:18,fontWeight:'700'}}>Activity access is disabled</Text>
+   <Text style={{color:t.muted,marginTop:8}}>Ask the workspace owner to enable Activity or IoT access.</Text>
+  </Screen>;
+ }
  return <Screen title="Activity" header={header}>
   {section==='device'
-   ? relays&&commands&&logs?<Activity data={{relays,commands,logs}} now={expiryCutoff}/>:null
-   : <AutomationPage embedded/>}
+   ? iotAllowed&&relays&&commands&&logs?<Activity data={{relays,commands,logs}} now={expiryCutoff}/>:null
+   : activityAllowed?<AutomationPage embedded/>:null}
  </Screen>;
 }
 
 export default function Page(){
  const {section:routeSection}=useLocalSearchParams<{section?:string}>();
- const initialSection:ActivitySection=routeSection==='device'?'device':'notifications';
+ const {canAccess}=useWorkspace();
+ const activityAllowed=canAccess('activity');
+ const iotAllowed=canAccess('iot');
+ const initialSection:ActivitySection=routeSection==='device'&&iotAllowed
+  ?'device'
+  :activityAllowed?'notifications':'device';
  return <PageContent key={initialSection} initialSection={initialSection}/>;
 }

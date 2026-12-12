@@ -2,16 +2,14 @@ import React, {useEffect, useState} from 'react';
 import {Alert, Linking, Platform, Pressable, Switch, Text, View} from 'react-native';
 import {useDevice} from '../../contexts/DeviceContext';
 import {useAuth} from '../../contexts/AppContext';
-import {isRunningInExpoGo} from 'expo';
 import * as ImagePicker from 'expo-image-picker';
 import * as Notifications from 'expo-notifications';
-import {AndroidImportance} from 'expo-notifications';
 import {File,Paths} from 'expo-file-system';
 import Slider from '@react-native-community/slider';
 import {backgroundPresets, hueToHex, type BackgroundPreset} from '../../lib/theme';
 import {useTheme, Txt, Card, Button, Field, styles, err} from '../../components/ui';
 import {Screen} from '../../components/Screen';
-import {NotificationSharing} from '../../components/NotificationSharing';
+import {HouseholdAccess} from '../../components/HouseholdAccess';
 import {useAppUpdates} from '../../components/AppUpdateProvider';
 import {supabase} from '../../lib/supabase';
 import {saveRoomNames, type Snapshot} from '../../lib/api';
@@ -67,7 +65,17 @@ export default function Settings() {
   const loading = useDevice(s => s.loading);
   const mutate = useDevice(s => s.mutate);
   const {session, isDark, theme, background, setBackground, clockMode, clockModeReady, setClockMode} = useAuth();
-  const {enabled: updatesEnabled, status: updateStatus, installing: updateInstalling, error: updateError, installUpdate} = useAppUpdates();
+  const {
+    enabled: updatesEnabled,
+    status: updateStatus,
+    installing: updateInstalling,
+    error: updateError,
+    installUpdate,
+    nativeRelease,
+    nativeReleaseError,
+    downloadingNativeRelease,
+    downloadNativeRelease,
+  } = useAppUpdates();
   const [notifStatus, setNotifStatus] = useState<string>('unknown');
   const [photoStatus, setPhotoStatus] = useState<string>('unknown');
 
@@ -91,14 +99,6 @@ export default function Settings() {
       if (Platform.OS === 'web') {
         Alert.alert('Push notifications', 'Device push notifications are available on the mobile app.');
         return;
-      }
-      if (Platform.OS === 'android' && !isRunningInExpoGo()) {
-        try {
-          await Notifications.setNotificationChannelAsync('default', {
-            name: 'SmartRoom Reminders',
-            importance: AndroidImportance.HIGH,
-          });
-        } catch {}
       }
       const result = await Notifications.requestPermissionsAsync();
       setNotifStatus(result.status);
@@ -178,6 +178,29 @@ export default function Settings() {
 
   return (
     <Screen title="Settings">
+      {nativeRelease ? (
+        <Card>
+          <View style={styles.row}>
+            <View style={{flex: 1, gap: 4}}>
+              <Txt>Android update available</Txt>
+              <Txt muted>
+                Version {nativeRelease.app_version} · build {nativeRelease.build_number} is ready to download.
+              </Txt>
+              {nativeRelease.release_notes ? <Txt muted>{nativeRelease.release_notes}</Txt> : null}
+            </View>
+            <Button
+              label={downloadingNativeRelease ? 'Opening…' : 'Update'}
+              disabled={downloadingNativeRelease}
+              onPress={() => void downloadNativeRelease()}
+            />
+          </View>
+          {nativeReleaseError ? <Text style={{color: t.bad, fontSize: 12}}>{nativeReleaseError}</Text> : null}
+        </Card>
+      ) : nativeReleaseError ? (
+        <Card>
+          <Txt muted>{nativeReleaseError}</Txt>
+        </Card>
+      ) : null}
       {updatesEnabled && updateStatus === 'available' ? (
         <Card>
           <View style={styles.row}>
@@ -313,7 +336,7 @@ export default function Settings() {
           <View style={{flex:1}}><Button label={photoStatus==='granted'?'Photos: Allowed':'Allow photos'} secondary={photoStatus==='granted'} onPress={()=>void requestPhotoAccess()}/></View>
         </View>
       </Card>
-      {session?.user.id ? <NotificationSharing userId={session.user.id} /> : null}
+      {session?.user.id ? <HouseholdAccess /> : null}
       <Card>
         <Txt>Account</Txt>
         <Txt muted>{session?.user.email ?? ''}</Txt>

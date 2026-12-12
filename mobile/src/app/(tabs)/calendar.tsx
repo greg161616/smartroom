@@ -16,6 +16,7 @@ import Animated, {FadeInDown, FadeOutDown, clamp, runOnJS, useAnimatedStyle, use
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {useDevice} from '../../contexts/DeviceContext';
 import {cardSurfaceStyle, contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
@@ -310,7 +311,8 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
 }) {
   const t = useTheme();
   const router = useRouter();
-  const {session, background} = useAuth();
+  const {background} = useAuth();
+  const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const deviceData = useDevice(state => state.data);
   const deviceBusy = useDevice(state => state.busy || !state.cloudReady);
@@ -319,7 +321,11 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const deviceNow = useDevice(state => state.now);
   const deviceMutate = useDevice(state => state.mutate);
   const deviceLoad = useDevice(state => state.load);
-  const userId = session?.user.id;
+  const userId = workspaceOwnerId;
+  const calendarAllowed = canAccess('calendar');
+  const workoutsAllowed = canAccess('workouts');
+  const iotAllowed = canAccess('iot');
+  const salaryAllowed = canAccess('salary');
   const [section, setSection] = useState<Section>(initialSection);
   const [selectedDate, setSelectedDate] = useState(todayInManila());
   const [events, setEvents] = useState<CalendarEvent[]>([]);
@@ -418,6 +424,11 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
 
   const loadData = useCallback(async (background = false) => {
     if (!userId) {
+      setEvents([]);
+      setAttendance([]);
+      setSchedules([]);
+      setSessions([]);
+      setReminders([]);
       setLoading(false);
       return;
     }
@@ -426,23 +437,31 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
     setLoadError('');
     try {
       const [eventResult, attendanceResult, scheduleResult, sessionResult, reminderResult] = await Promise.all([
-        supabase.from('calendar_events').select('*').eq('owner_id', userId).order('start_at'),
-        supabase.from('attendance_records').select('*').eq('owner_id', userId).order('work_date', {ascending: false}).limit(1500),
-        supabase.from('workout_schedules').select('*').eq('owner_id', userId).order('next_reminder_at'),
-        supabase.from('workout_sessions').select('id,plan_id,routine_name,status,started_at,completed_at,duration_seconds')
-          .eq('owner_id', userId).order('started_at', {ascending: false}).limit(1000),
-        supabase.from('event_reminders').select('id,event_id,offset_minutes,enabled').eq('owner_id', userId),
+        calendarAllowed
+          ? supabase.from('calendar_events').select('*').eq('owner_id', userId).order('start_at')
+          : Promise.resolve(null),
+        calendarAllowed
+          ? supabase.from('attendance_records').select('*').eq('owner_id', userId).order('work_date', {ascending: false}).limit(1500)
+          : Promise.resolve(null),
+        workoutsAllowed
+          ? supabase.from('workout_schedules').select('*').eq('owner_id', userId).order('next_reminder_at')
+          : Promise.resolve(null),
+        workoutsAllowed
+          ? supabase.from('workout_sessions').select('id,plan_id,routine_name,status,started_at,completed_at,duration_seconds')
+            .eq('owner_id', userId).order('started_at', {ascending: false}).limit(1000)
+          : Promise.resolve(null),
+        calendarAllowed
+          ? supabase.from('event_reminders').select('id,event_id,offset_minutes,enabled').eq('owner_id', userId)
+          : Promise.resolve(null),
       ]);
-      if (eventResult.error) throw eventResult.error;
-      if (attendanceResult.error) throw attendanceResult.error;
-      if (scheduleResult.error) throw scheduleResult.error;
-      if (sessionResult.error) throw sessionResult.error;
-      if (reminderResult.error) throw reminderResult.error;
-      setEvents((eventResult.data ?? []) as CalendarEvent[]);
-      setAttendance((attendanceResult.data ?? []) as AttendanceRecord[]);
-      setSchedules((scheduleResult.data ?? []) as WorkoutCalendarSchedule[]);
-      setSessions((sessionResult.data ?? []) as WorkoutSession[]);
-      setReminders((reminderResult.data ?? []) as EventReminder[]);
+      for (const result of [eventResult, attendanceResult, scheduleResult, sessionResult, reminderResult]) {
+        if (result?.error) throw result.error;
+      }
+      setEvents((eventResult?.data ?? []) as CalendarEvent[]);
+      setAttendance((attendanceResult?.data ?? []) as AttendanceRecord[]);
+      setSchedules((scheduleResult?.data ?? []) as WorkoutCalendarSchedule[]);
+      setSessions((sessionResult?.data ?? []) as WorkoutSession[]);
+      setReminders((reminderResult?.data ?? []) as EventReminder[]);
       setActionError('');
     } catch (error) {
       setLoadError(err(error));
@@ -450,7 +469,7 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
       setLoading(false);
       setRefreshing(false);
     }
-  }, [userId]);
+  }, [calendarAllowed, workoutsAllowed, userId]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
@@ -778,6 +797,15 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const selectedAttendance = attendanceByDate.get(selectedDate);
   const embeddedSection = section === 'workout' || section === 'salary';
   const calendarSection = !embeddedSection;
+  const noModuleAccess = !calendarAllowed && !workoutsAllowed && !iotAllowed && !salaryAllowed;
+  if (noModuleAccess) {
+    return (
+      <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg, justifyContent: 'center', padding: 24}]}>
+        <Text style={{color: t.text, fontSize: 18, fontWeight: '700'}}>Workspace modules are disabled</Text>
+        <Text style={{color: t.muted, marginTop: 8}}>Ask the workspace owner to enable access to the modules you need.</Text>
+      </SafeAreaView>
+    );
+  }
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg}]}>
 
@@ -883,7 +911,13 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
             </>
           ) : null}
 
-          {section === 'calendar' ? (
+          {section === 'calendar' && !calendarAllowed ? (
+            <Card>
+              <Text style={[styles.cardTitle, {color: t.text}]}>Calendar access is disabled</Text>
+              <Text style={[styles.mutedText, {color: t.muted}]}>Ask the workspace owner to enable this module for your account.</Text>
+            </Card>
+          ) : null}
+          {section === 'calendar' && calendarAllowed ? (
             <>
               <View style={styles.filterRow}>
                 {EVENT_FILTERS.map(type => (
@@ -985,7 +1019,13 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
             </>
           ) : null}
 
-          {section === 'automation' ? (
+          {section === 'automation' && !iotAllowed ? (
+            <Card>
+              <Text style={[styles.cardTitle, {color: t.text}]}>IoT access is disabled</Text>
+              <Text style={[styles.mutedText, {color: t.muted}]}>Ask the workspace owner to enable IoT access for your account.</Text>
+            </Card>
+          ) : null}
+          {section === 'automation' && iotAllowed ? (
             deviceData ? (
               <>
                 {deviceError ? (
@@ -1019,7 +1059,7 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
         </ScrollView>
       ) : null}
 
-      {!embeddedSection ? (
+      {!embeddedSection && calendarAllowed ? (
         <>
           {fabOpen ? (
             <Pressable
@@ -1111,7 +1151,13 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
               ['automation', 'Automation', 'flash-outline'],
               ['salary', 'Salary', 'wallet-outline'],
               ['dashboard', 'Overview', 'grid-outline'],
-            ] as [Section, string, React.ComponentProps<typeof Ionicons>['name']][]).map(([id, label, icon]) => {
+            ] as [Section, string, React.ComponentProps<typeof Ionicons>['name']][])
+              .filter(([id]) => id === 'dashboard'
+                || id === 'calendar' && calendarAllowed
+                || id === 'workout' && workoutsAllowed
+                || id === 'automation' && iotAllowed
+                || id === 'salary' && salaryAllowed)
+              .map(([id, label, icon]) => {
               const active = section === id;
               return (
                 <Pressable

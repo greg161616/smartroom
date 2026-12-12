@@ -17,6 +17,7 @@ import Animated, {FadeInDown, FadeOutDown, useAnimatedStyle, useDerivedValue, wi
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {Image as ExpoImage} from 'expo-image';
 import {useAuth} from '../../contexts/AppContext';
+import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {supabase} from '../../lib/supabase';
 import {contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import MomentsTab from '../../components/MomentsTab';
@@ -181,9 +182,12 @@ function NoteCard({
 
 export default function NotesPage() {
   const t = useTheme();
-  const {session, background} = useAuth();
+  const {background} = useAuth();
+  const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
-  const userId = session?.user.id;
+  const userId = workspaceOwnerId;
+  const notesAllowed = canAccess('notes');
+  const momentsAllowed = canAccess('moments');
   const [notes, setNotes] = useState<Note[]>([]);
   const [momentPreviews, setMomentPreviews] = useState<MomentPreview[]>([]);
   const [momentsOpen, setMomentsOpen] = useState(false);
@@ -214,6 +218,11 @@ export default function NotesPage() {
 
   const loadNotes = useCallback(async () => {
     if (!userId) return;
+    if (!notesAllowed) {
+      setNotes([]);
+      setLoading(false);
+      return;
+    }
     try {
       const {data, error} = await supabase
         .from('notes')
@@ -229,10 +238,10 @@ export default function NotesPage() {
     } finally {
       setLoading(false);
     }
-  }, [userId]);
+  }, [notesAllowed, userId]);
 
   useEffect(() => {
-    if (!userId || momentsOpen) return;
+    if (!userId || !momentsAllowed || momentsOpen) return;
     let active = true;
     async function fetchPreviews(owner: string): Promise<MomentPreview[]> {
       const {data, error} = await supabase
@@ -245,6 +254,7 @@ export default function NotesPage() {
       const records = (data ?? []) as {id: string; object_key: string}[];
       if (!records.length || !active) return [];
       const signed = await momentsApi<{urls: Record<string, {url: string}>}>('/api/moments/view-urls', {
+        ownerId: owner,
         objectKeys: records.map(record => record.object_key),
       });
       return records.map(record => ({id: record.id, url: signed.urls[record.object_key]?.url ?? ''})).filter(item => item.url);
@@ -255,7 +265,7 @@ export default function NotesPage() {
       // Keep the last loaded previews when the gallery is offline.
     });
     return () => { active = false; };
-  }, [userId, momentsOpen]);
+  }, [momentsAllowed, userId, momentsOpen]);
 
   useEffect(() => {
     const timeout = setTimeout(() => void loadNotes(), 0);
@@ -395,6 +405,16 @@ export default function NotesPage() {
       .sort((a, b) => Number(b.pinned) - Number(a.pinned)
       || Date.parse(b.updated_at) - Date.parse(a.updated_at));
   }, [notes, search]);
+  const visibleMomentPreviews = momentsAllowed ? momentPreviews : [];
+
+  if (!notesAllowed) {
+    return (
+      <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg, justifyContent: 'center', padding: 24}]}>
+        <Text style={{color: t.text, fontSize: 18, fontWeight: '700'}}>Notes access is disabled</Text>
+        <Text style={{color: t.muted, marginTop: 8}}>Ask the workspace owner to enable this module for your account.</Text>
+      </SafeAreaView>
+    );
+  }
 
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg}]}>
@@ -405,7 +425,7 @@ export default function NotesPage() {
             <Text style={[styles.heading, {color: t.text}]}>Notes</Text>
           </View>
           <View style={styles.headerActions}>
-            <MomentPeekButton previews={momentPreviews} onPress={() => setMomentsOpen(true)} />
+            {momentsAllowed ? <MomentPeekButton previews={visibleMomentPreviews} onPress={() => setMomentsOpen(true)} /> : null}
           </View>
         </View>
 
@@ -455,7 +475,7 @@ export default function NotesPage() {
 
       <MomentsTab
         key={userId ?? 'signed-out'}
-        galleryVisible={momentsOpen}
+        galleryVisible={momentsOpen && momentsAllowed}
         onCloseGallery={() => setMomentsOpen(false)}
         cameraTrigger={cameraTrigger}
       />
@@ -471,59 +491,53 @@ export default function NotesPage() {
       <View pointerEvents="box-none" style={styles.fabContainer}>
         {fabOpen ? (
           <View style={styles.fabMenu}>
-            {([
-              {
-                key: 'note',
-                label: 'New note',
-                icon: 'document-text-outline',
-                onPress: () => {
+            <Animated.View entering={FadeInDown.delay(70).duration(150)} exiting={FadeOutDown.duration(110)}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
                   setFabOpen(false);
                   void createNote();
-                },
-              },
-              {
-                key: 'record',
-                label: 'Record voice',
-                icon: 'mic-outline',
-                onPress: () => {
-                  setFabOpen(false);
-                  setRecordTrigger(v => v + 1);
-                },
-              },
-              {
-                key: 'moment',
-                label: 'Instant moment',
-                icon: 'camera-outline',
-                onPress: () => {
-                  setFabOpen(false);
-                  setCameraTrigger(v => v + 1);
-                },
-              },
-            ] as const).map((item, index) => (
-              <Animated.View
-                key={item.key}
-                entering={FadeInDown.delay((2 - index) * 35).duration(150)}
-                exiting={FadeOutDown.duration(110)}
+                }}
+                style={({pressed}) => [styles.fabChoice, {backgroundColor: t.soft, borderColor: t.line, opacity: pressed ? 0.82 : 1}]}
               >
+                <Text style={[styles.fabChoiceText, {color: t.text}]}>New note</Text>
+                <View style={[styles.fabChoiceIcon, {backgroundColor: withAlpha(t.accent, 0.16)}]}>
+                  <Ionicons name="document-text-outline" size={17} color={t.accent} />
+                </View>
+              </Pressable>
+            </Animated.View>
+            <Animated.View entering={FadeInDown.delay(35).duration(150)} exiting={FadeOutDown.duration(110)}>
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setFabOpen(false);
+                  setRecordTrigger(value => value + 1);
+                }}
+                style={({pressed}) => [styles.fabChoice, {backgroundColor: t.soft, borderColor: t.line, opacity: pressed ? 0.82 : 1}]}
+              >
+                <Text style={[styles.fabChoiceText, {color: t.text}]}>Record voice</Text>
+                <View style={[styles.fabChoiceIcon, {backgroundColor: withAlpha(t.accent, 0.16)}]}>
+                  <Ionicons name="mic-outline" size={17} color={t.accent} />
+                </View>
+              </Pressable>
+            </Animated.View>
+            {momentsAllowed ? (
+              <Animated.View entering={FadeInDown.duration(150)} exiting={FadeOutDown.duration(110)}>
                 <Pressable
                   accessibilityRole="button"
-                  onPress={item.onPress}
-                  style={({pressed}) => [
-                    styles.fabChoice,
-                    {
-                      backgroundColor: t.soft,
-                      borderColor: t.line,
-                      opacity: pressed ? 0.82 : 1,
-                    },
-                  ]}
+                  onPress={() => {
+                    setFabOpen(false);
+                    setCameraTrigger(value => value + 1);
+                  }}
+                  style={({pressed}) => [styles.fabChoice, {backgroundColor: t.soft, borderColor: t.line, opacity: pressed ? 0.82 : 1}]}
                 >
-                  <Text style={[styles.fabChoiceText, {color: t.text}]}>{item.label}</Text>
-                  <View style={[styles.fabChoiceIcon, {backgroundColor: item.key === 'moment' ? 'rgba(168,85,247,0.18)' : withAlpha(t.accent, 0.16)}]}>
-                    <Ionicons name={item.icon} size={17} color={item.key === 'moment' ? '#A855F7' : t.accent} />
+                  <Text style={[styles.fabChoiceText, {color: t.text}]}>Instant moment</Text>
+                  <View style={[styles.fabChoiceIcon, {backgroundColor: 'rgba(168,85,247,0.18)'}]}>
+                    <Ionicons name="camera-outline" size={17} color="#A855F7" />
                   </View>
                 </Pressable>
               </Animated.View>
-            ))}
+            ) : null}
           </View>
         ) : null}
         <Pressable

@@ -3,7 +3,13 @@ import type {Device,Relay,Settings,Command,Schedule,ScheduleKind,Log,Room} from 
 import {parseSignal,type RefreshSection} from './liveModel';
 function unwrap<T>(r:{data:T|null;error:{message:string}|null}):NonNullable<T> {if(r.error)throw Error(r.error.message);if(r.data==null)throw Error('No data returned');return r.data;}
 export async function setup(){return unwrap(await supabase.rpc('setup_room')) as string;}
-export async function discover(){const roomId=await setup();const device=unwrap<Pick<Device,'id'>>(await supabase.from('devices').select('id').eq('room_id',roomId).order('id').limit(1).single());return {roomId,deviceId:device.id};}
+export async function discover(ownerId:string,isOwner:boolean){
+ const room=isOwner
+  ?{id:await setup()}
+  :unwrap<{id:string}>(await supabase.from('rooms').select('id').eq('owner_id',ownerId).order('id').limit(1).single());
+ const device=unwrap<Pick<Device,'id'>>(await supabase.from('devices').select('id').eq('room_id',room.id).order('id').limit(1).single());
+ return {roomId:room.id,deviceId:device.id};
+}
 export type Snapshot={room:Room;device:Device;relays:Relay[];settings:Settings;logs:Log[];commands:Command[];schedules:Schedule[]};
 export async function saveRoomNames(roomId:string,roomName:string|null,lightNames:Record<string,string>){
  const {error}=await supabase.rpc('save_room_names',{p_room:roomId,p_room_name:roomName,p_light_names:lightNames});

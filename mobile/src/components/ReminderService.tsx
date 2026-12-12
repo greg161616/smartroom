@@ -2,7 +2,6 @@ import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AppState, Platform, Pressable, Text, View} from 'react-native';
 import {isRunningInExpoGo} from 'expo';
 import Constants from 'expo-constants';
-import {AndroidImportance} from 'expo-notifications';
 import {Ionicons} from '@expo/vector-icons';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useRouter} from 'expo-router';
@@ -168,12 +167,7 @@ export function ReminderService() {
       registrations = registrations.then(async () => {
         if (!active || !supportsPush) return;
         clearTimeout(retry);
-        if (Platform.OS === 'android') {
-          await Notifications.setNotificationChannelAsync('default', {
-            name: 'SmartRoom Reminders',
-            importance: AndroidImportance.HIGH,
-          });
-        }
+        // Let Expo use its fallback channel on Android binaries with older channel enums.
         let permission = await Notifications.getPermissionsAsync();
         if (active && askPermission && !permission.granted && permission.canAskAgain) {
           permission = await Notifications.requestPermissionsAsync();
@@ -184,7 +178,10 @@ export function ReminderService() {
           ? (await Notifications.getExpoPushTokenAsync({projectId, devicePushToken})).data
           : null;
         if (!active) return;
-        const {error} = await supabase.rpc('register_app_push_device', {p_token: token});
+        const {error} = await supabase.rpc('register_app_push_device', {
+          p_token: token,
+          p_platform: Platform.OS === 'android' ? 'android' : 'ios',
+        });
         if (error) throw error;
         setPushError(null);
       }).catch(error => {
