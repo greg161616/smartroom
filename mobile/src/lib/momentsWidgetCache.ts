@@ -8,6 +8,7 @@ const CACHE_PREFIX = 'smartroom-moments-widget-';
 
 type MomentWidgetRecord = {
   id: string;
+  posted_by: string | null;
   object_key: string;
   caption: string;
   captured_at: string;
@@ -59,7 +60,7 @@ export async function fetchLatestMomentsWidgetProps(
   const directory = requireWidgetsDirectory();
   await ensureWidgetsDirectory(directory);
   const {data, error} = await supabase.from('moments')
-    .select('id,object_key,caption,captured_at')
+    .select('id,posted_by,object_key,caption,captured_at')
     .eq('user_id', ownerId)
     .order('captured_at', {ascending: false})
     .limit(2);
@@ -67,6 +68,23 @@ export async function fetchLatestMomentsWidgetProps(
   if (!isCurrent()) return null;
 
   const records = (data ?? []) as MomentWidgetRecord[];
+  const posterIds = [...new Set(records
+    .map(record => record.posted_by)
+    .filter((memberId): memberId is string => Boolean(memberId)))];
+  const {data: memberNames, error: memberError} = posterIds.length
+    ? await supabase.rpc('list_moment_member_names', {
+      p_owner_id: ownerId,
+      p_member_ids: posterIds,
+    })
+    : {data: [], error: null};
+  if (memberError) throw memberError;
+  if (!isCurrent()) return null;
+  const posterNames = new Map<string, string>(
+    (memberNames ?? []).map((member: {member_id: string; display_name: string}): [string, string] => [
+      member.member_id,
+      member.display_name,
+    ]),
+  );
   const paths = records.map(record => imageUri(directory, record));
   const missingRecords: MomentWidgetRecord[] = [];
   for (let index = 0; index < records.length; index += 1) {
@@ -105,6 +123,7 @@ export async function fetchLatestMomentsWidgetProps(
   const moments: MomentsWidgetMoment[] = records.map((record, index) => ({
     id: record.id,
     thumbnailUri: paths[index],
+    posterName: posterNames.get(record.posted_by ?? '') ?? 'Former member',
     caption: record.caption.trim(),
     capturedLabel: new Date(record.captured_at).toLocaleDateString(),
   }));

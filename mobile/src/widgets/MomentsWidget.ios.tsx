@@ -1,5 +1,5 @@
-import {Image, ZStack} from '@expo/ui/swift-ui';
-import {aspectRatio, containerBackground, containerRelativeFrame, resizable, widgetURL} from '@expo/ui/swift-ui/modifiers';
+import {HStack, Image, Spacer, Text, VStack, ZStack} from '@expo/ui/swift-ui';
+import {aspectRatio, background, clipShape, containerBackground, containerRelativeFrame, font, foregroundColor, padding, resizable, shapes, widgetURL} from '@expo/ui/swift-ui/modifiers';
 import {PlatformColor} from 'react-native';
 import {createWidget} from 'expo-widgets';
 import type {MomentsWidgetProps} from './momentsWidgetTypes';
@@ -13,6 +13,7 @@ const MomentsWidgetLayout = (props: MomentsWidgetProps) => {
       modifiers={[
         containerBackground(PlatformColor('black'), 'widget'),
         containerRelativeFrame({axes: 'both'}),
+        clipShape('roundedRectangle', 22),
         widgetURL(props.deepLink),
       ]}
     >
@@ -25,6 +26,28 @@ const MomentsWidgetLayout = (props: MomentsWidgetProps) => {
             containerRelativeFrame({axes: 'both'}),
           ]}
         />
+      ) : null}
+      {moment?.posterName ? (
+        <VStack
+          alignment="leading"
+          spacing={0}
+          modifiers={[containerRelativeFrame({axes: 'both'}), padding({all: 12})]}
+        >
+          <HStack>
+            <Text
+              modifiers={[
+                font({weight: 'bold', size: 12}),
+                foregroundColor('#FFFFFF'),
+                padding({horizontal: 9, vertical: 6}),
+                background('#000000AA', shapes.capsule()),
+              ]}
+            >
+              {moment.posterName}
+            </Text>
+            <Spacer />
+          </HStack>
+          <Spacer />
+        </VStack>
       ) : null}
     </ZStack>
   );

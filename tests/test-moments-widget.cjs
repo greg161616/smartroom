@@ -90,10 +90,11 @@ assert.match(syncSource, /pruneMomentsWidgetCache\(next, isCurrent\)/, 'stale wo
 const files = new Set(['smartroom-moments-widget-old.jpg', 'unrelated-image.jpg']);
 const queries = {};
 const records = [
-  {id: '123e4567-e89b-42d3-a456-426614174001', object_key: 'moments/a/one.jpg', caption: 'One', captured_at: '2025-01-02T00:00:00Z'},
-  {id: '123e4567-e89b-42d3-a456-426614174002', object_key: 'moments/a/two.png', caption: '', captured_at: '2025-01-01T00:00:00Z'},
+  {id: '123e4567-e89b-42d3-a456-426614174001', posted_by: 'member-a', object_key: 'moments/a/one.jpg', caption: 'One', captured_at: '2025-01-02T00:00:00Z'},
+  {id: '123e4567-e89b-42d3-a456-426614174002', posted_by: 'member-b', object_key: 'moments/a/two.png', caption: '', captured_at: '2025-01-01T00:00:00Z'},
 ];
 let requestedUrls = [];
+let posterNameQuery;
 const fileSystem = {
   async getInfoAsync(uri) {
     return {exists: files.has(uri.split('/').pop()), size: files.has(uri.split('/').pop()) ? 10 : 0};
@@ -118,6 +119,16 @@ const cacheModule = loadTypeScript('../mobile/src/lib/momentsWidgetCache.ts', {
   },
   './supabase': {
     supabase: {
+      rpc(name, args) {
+        posterNameQuery = {name, args};
+        return Promise.resolve({
+          data: [
+            {member_id: 'member-a', display_name: 'Alex'},
+            {member_id: 'member-b', display_name: 'Sam'},
+          ],
+          error: null,
+        });
+      },
       from(table) {
         assert.equal(table, 'moments');
         return {
@@ -150,10 +161,16 @@ async function runCacheChecks() {
   const props = await cacheModule.fetchLatestMomentsWidgetProps('workspace-a', () => true);
   assert.equal(queries.scope[0], 'user_id');
   assert.equal(queries.scope[1], 'workspace-a', 'database query is scoped to the selected workspace owner');
+  assert.match(queries.columns, /posted_by/, 'the widget fetches the actual Moment poster ID');
   assert.equal(queries.limit, 2, 'only the two newest Moments are requested');
   assert.deepEqual(queries.order, ['captured_at', {ascending: false}], 'the query is newest-first');
+  assert.deepEqual(posterNameQuery, {
+    name: 'list_moment_member_names',
+    args: {p_owner_id: 'workspace-a', p_member_ids: ['member-a', 'member-b']},
+  }, 'poster names are resolved through the authorized workspace member lookup');
   assert.deepEqual(requestedUrls, records.map(record => record.object_key), 'fresh signed URLs are requested only for uncached images');
   assert.equal(props.moments.length, 2);
+  assert.deepEqual(props.moments.map(moment => moment.posterName), ['Alex', 'Sam']);
   assert.ok(props.moments.every(moment => !JSON.stringify(moment).includes('signed.example')));
   assert.ok(props.moments.every(moment => !JSON.stringify(moment).includes('access_token')));
 
@@ -164,7 +181,7 @@ async function runCacheChecks() {
   files.add('smartroom-moments-widget-keep.jpg');
   files.add('smartroom-moments-widget-race.jpg');
   const keepProps = {
-    moments: [{id: 'keep', thumbnailUri: '/widget-shared/smartroom-moments-widget-keep.jpg', caption: '', capturedLabel: ''}],
+    moments: [{id: 'keep', thumbnailUri: '/widget-shared/smartroom-moments-widget-keep.jpg', posterName: 'Alex', caption: '', capturedLabel: ''}],
     deepLink: 'mobile://notes?showMoments=1',
   };
   await cacheModule.pruneMomentsWidgetCache(keepProps, () => false);
@@ -194,14 +211,18 @@ assert.equal(widgetDefinition.android.resizeMode, 'none', 'Android widget stays 
 assert.match(widgetTypes, /mobile:\/\/notes\?showMoments=1/);
 assert.match(iosWidget, /widgetURL\(props\.deepLink\)/, 'iOS widget opens the Notes deep link');
 assert.match(iosWidget, /containerRelativeFrame\(\{axes: 'both'\}\)/, 'iOS widget fills its square family');
+assert.match(iosWidget, /clipShape\('roundedRectangle', 22\)/, 'iOS widget clips its content to rounded corners');
 assert.match(iosWidget, /aspectRatio\(\{contentMode: 'fit'\}\)/, 'iOS displays the full photo without cropping');
 assert.match(iosWidget, /const moment = props\.moments\[0\]/, 'iOS displays the latest Moment as a single photo');
-assert.doesNotMatch(iosWidget, /<Text|rotationEffect|shadow\(/, 'iOS widget has no visible text or piled photo effects');
+assert.match(iosWidget, /moment\.posterName/, 'iOS widget displays the poster name');
+assert.doesNotMatch(iosWidget, /Latest Moments|rotationEffect|shadow\(/, 'iOS widget has no heading or piled photo effects');
 assert.match(androidWidget, /openURL\(props\.deepLink\)/, 'Android widget opens the Notes deep link');
 assert.match(androidWidget, /fillMaxSize\(\)/, 'Android image fills the square widget bounds');
+assert.match(androidWidget, /clip\(Shapes\.RoundedCorner\(22\)\)/, 'Android widget clips its content to rounded corners');
 assert.match(androidWidget, /contentScale="fit"/, 'Android displays the full photo without cropping');
 assert.match(androidWidget, /const moment = props\.moments\[0\]/, 'Android displays the latest Moment as a single photo');
-assert.doesNotMatch(androidWidget, /<Text|rotate\(/, 'Android widget has no visible text or piled photo effects');
+assert.match(androidWidget, /moment\.posterName/, 'Android widget displays the poster name');
+assert.doesNotMatch(androidWidget, /Latest Moments|rotate\(/, 'Android widget has no heading or piled photo effects');
 assert.match(notesPage, /showMoments === '1'/, 'Notes reads the viewer deep-link parameter');
 assert.match(notesPage, /galleryVisible=\{\(momentsOpen \|\| showMoments === '1'\) && momentsAllowed\}/, 'the query parameter keeps the viewer open until it is dismissed');
 assert.match(notesPage, /requestMomentsWidgetRefresh\(\)/, 'posting a Moment triggers a widget refresh');

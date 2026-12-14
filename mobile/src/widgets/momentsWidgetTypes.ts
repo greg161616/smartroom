@@ -1,6 +1,7 @@
 export type MomentsWidgetMoment = {
   id: string;
   thumbnailUri: string;
+  posterName: string;
   caption: string;
   capturedLabel: string;
 };
