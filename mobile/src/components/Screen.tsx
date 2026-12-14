@@ -3,6 +3,7 @@ import {View,ScrollView,StyleSheet,RefreshControl} from 'react-native';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useDevice} from '../contexts/DeviceContext';
 import {useAuth} from '../contexts/AppContext';
+import {useNetworkStatus} from './NetworkStatusBanner';
 import {useTheme,Txt,Card,Skeleton,cardShadowStyle,cardSurfaceStyle,styles} from './ui';
 
 const local=StyleSheet.create({
@@ -24,6 +25,7 @@ function LoadingSkeleton(){
 export function Screen({title,header,loadingSkeleton,hideUnavailable=false,children}:{title:string;header?:React.ReactNode;loadingSkeleton?:React.ReactNode;hideUnavailable?:boolean;children:React.ReactNode}){
  const t=useTheme();
  const {background}=useAuth();
+ const offline=useNetworkStatus();
  const hasData=useDevice(s=>s.data!==null);
  const error=useDevice(s=>s.error);
  const loading=useDevice(s=>s.loading);
@@ -36,9 +38,10 @@ export function Screen({title,header,loadingSkeleton,hideUnavailable=false,child
   </View>}
   <ScrollView contentContainerStyle={[styles.content, {paddingBottom: 108}]} keyboardShouldPersistTaps="handled" alwaysBounceVertical
    refreshControl={<RefreshControl refreshing={loading} onRefresh={()=>void load()} enabled={!busy} tintColor={t.accent} colors={[t.accent]} progressBackgroundColor={t.card}/>}>
-   {error?<Card><Txt color={t.bad}>{error}</Txt><Txt muted>Last reported data may be outdated. Reconnecting automatically; pull down to retry.</Txt></Card>:null}
-   {hasData&&connection!=='live'&&!error?<Txt muted>Restoring live connection and checking missed changes…</Txt>:null}
-   {!hasData&&!error?(loading?(loadingSkeleton??<LoadingSkeleton/>):hideUnavailable?null:<Txt muted>Room unavailable. Pull down to refresh.</Txt>):null}
+   {error&&!offline?<Card><Txt color={t.bad}>{error}</Txt><Txt muted>Last reported data may be outdated. Reconnecting automatically; pull down to retry.</Txt></Card>:null}
+   {hasData&&connection!=='live'&&!error&&!offline?<Txt muted>Restoring live connection and checking missed changes…</Txt>:null}
+   {!hasData&&!error&&!offline?(loading?(loadingSkeleton??<LoadingSkeleton/>):hideUnavailable?null:<Txt muted>Room unavailable. Pull down to refresh.</Txt>):null}
+   {!hasData&&offline?<Txt muted>No saved room data is available offline.</Txt>:null}
    {children}
   </ScrollView>
  </SafeAreaView>;

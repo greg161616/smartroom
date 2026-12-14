@@ -28,7 +28,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.smartroom.iot",
-      "versionCode": 7,
+      "versionCode": 11,
       "allowBackup": false
     },
     "web": {

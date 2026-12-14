@@ -1,6 +1,6 @@
-import {useEffect, useMemo, useRef} from 'react';
+import {requireOptionalNativeModule} from 'expo';
+import {useEffect, useMemo, useRef, useState} from 'react';
 import {AppState} from 'react-native';
-import MomentsWidget from '../widgets/MomentsWidget';
 import {clearMomentsWidgetCache, fetchLatestMomentsWidgetProps, pruneMomentsWidgetCache, sameMomentsWidgetProps} from '../lib/momentsWidgetCache';
 import {subscribeToMomentsWidgetRefresh} from '../lib/momentsWidgetEvents';
 import {useAuth} from '../contexts/AppContext';
@@ -12,6 +12,12 @@ type WidgetScope = {
   userId: string;
   ownerId: string;
 } | null;
+
+type MomentsWidgetHandle = {
+  updateSnapshot: (props: MomentsWidgetProps) => void;
+};
+
+const expoWidgetsModule = requireOptionalNativeModule('ExpoWidgets');
 
 export function resolveMomentsWidgetScope(input: {
   ready: boolean;
@@ -32,6 +38,7 @@ export function resolveMomentsWidgetScope(input: {
 export default function MomentsWidgetSync() {
   const {session, ready} = useAuth();
   const {workspaceOwnerId, canAccess, loading: workspaceLoading} = useWorkspace();
+  const [widget, setWidget] = useState<MomentsWidgetHandle | null>(null);
   const userId = session?.user.id ?? null;
   const momentsAllowed = canAccess('moments');
   const scope = useMemo(() => resolveMomentsWidgetScope({
@@ -45,7 +52,23 @@ export default function MomentsWidgetSync() {
   const generationRef = useRef(0);
 
   useEffect(() => {
-    if (scope === undefined) return undefined;
+    if (!expoWidgetsModule) return undefined;
+    let active = true;
+    void import('../widgets/MomentsWidget')
+      .then(({default: loadedWidget}) => {
+        if (active) setWidget(loadedWidget);
+      })
+      .catch(loadError => {
+        if (active) console.error('Could not load the native Moments widget.', loadError);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!expoWidgetsModule || !widget || scope === undefined) return undefined;
+    const widgetInstance = widget;
     const scopeKey = scope?.key ?? null;
     const changed = scopeRef.current !== scopeKey;
     scopeRef.current = scopeKey;
@@ -67,14 +90,14 @@ export default function MomentsWidgetSync() {
         const next = await fetchLatestMomentsWidgetProps(scope.ownerId, isCurrent);
         if (!next || !isCurrent()) return;
         if (!sameMomentsWidgetProps(lastSnapshot ?? null, next)) {
-          MomentsWidget.updateSnapshot(next);
+          widgetInstance.updateSnapshot(next);
           lastSnapshot = next;
         }
         await pruneMomentsWidgetCache(next, isCurrent);
       })().catch(async syncError => {
         if (!isCurrent()) return;
         try {
-          await clearMomentsWidgetCache(MomentsWidget);
+          await clearMomentsWidgetCache(widgetInstance);
           lastSnapshot = null;
         } catch (clearError) {
           console.error('Could not clear private Moments widget data after a sync failure.', clearError);
@@ -91,7 +114,7 @@ export default function MomentsWidgetSync() {
 
     const initialize = async () => {
       if (changed || !scope) {
-        await clearMomentsWidgetCache(MomentsWidget);
+        await clearMomentsWidgetCache(widgetInstance);
         lastSnapshot = null;
       }
       if (!isCurrent()) return;
@@ -113,7 +136,7 @@ export default function MomentsWidgetSync() {
       foreground.remove();
       unsubscribe();
     };
-  }, [scope]);
+  }, [scope, widget]);
 
   return null;
 }

@@ -14,12 +14,15 @@ import {Ionicons} from '@expo/vector-icons';
 import {Gesture, GestureDetector} from 'react-native-gesture-handler';
 import Animated, {FadeInDown, FadeOutDown, clamp, runOnJS, useAnimatedStyle, useDerivedValue, useSharedValue, withSpring} from 'react-native-reanimated';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {useDevice} from '../../contexts/DeviceContext';
 import {cardSurfaceStyle, contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
+import {useNetworkStatus} from '../../components/NetworkStatusBanner';
+import {createOfflineId, enqueueOfflineCreates, subscribeOfflineCreateSync} from '../../lib/offlineCreateQueue';
 import {Schedules} from '../../components/Schedules';
 import WorkoutPage from './workout';
 import SalaryPage from './salary';
@@ -312,7 +315,7 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
 }) {
   const t = useTheme();
   const router = useRouter();
-  const {background} = useAuth();
+  const {background, session} = useAuth();
   const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const deviceData = useDevice(state => state.data);
@@ -323,6 +326,9 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const deviceMutate = useDevice(state => state.mutate);
   const deviceLoad = useDevice(state => state.load);
   const userId = workspaceOwnerId;
+  const authUserId = session?.user.id ?? null;
+  const offline = useNetworkStatus();
+  const calendarCacheKey = authUserId && userId ? `smartroom-calendar-v1:${authUserId}:${userId}` : null;
   const calendarAllowed = canAccess('calendar');
   const workoutsAllowed = canAccess('workouts');
   const iotAllowed = canAccess('iot');
@@ -334,6 +340,7 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const [schedules, setSchedules] = useState<WorkoutCalendarSchedule[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
   const [reminders, setReminders] = useState<EventReminder[]>([]);
+  const [calendarCacheLoadedKey, setCalendarCacheLoadedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -436,6 +443,39 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
     if (background) setRefreshing(true);
     else setLoading(true);
     setLoadError('');
+    if (offline !== false) {
+      try {
+        const cached = calendarCacheKey ? await AsyncStorage.getItem(calendarCacheKey) : null;
+        const parsed: unknown = cached ? JSON.parse(cached) : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const snapshot = parsed as Record<string, unknown>;
+          setEvents(Array.isArray(snapshot.events) ? snapshot.events as CalendarEvent[] : []);
+          setAttendance(Array.isArray(snapshot.attendance) ? snapshot.attendance as AttendanceRecord[] : []);
+          setSchedules(Array.isArray(snapshot.schedules) ? snapshot.schedules as WorkoutCalendarSchedule[] : []);
+          setSessions(Array.isArray(snapshot.sessions) ? snapshot.sessions as WorkoutSession[] : []);
+          setReminders(Array.isArray(snapshot.reminders) ? snapshot.reminders as EventReminder[] : []);
+        } else {
+          setEvents([]);
+          setAttendance([]);
+          setSchedules([]);
+          setSessions([]);
+          setReminders([]);
+        }
+        setCalendarCacheLoadedKey(calendarCacheKey);
+        setLoadError('');
+      } catch (error) {
+        setEvents([]);
+        setAttendance([]);
+        setSchedules([]);
+        setSessions([]);
+        setReminders([]);
+        setLoadError(offline === true ? '' : err(error));
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+      }
+      return;
+    }
     try {
       const [eventResult, attendanceResult, scheduleResult, sessionResult, reminderResult] = await Promise.all([
         calendarAllowed
@@ -463,19 +503,45 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
       setSchedules((scheduleResult?.data ?? []) as WorkoutCalendarSchedule[]);
       setSessions((sessionResult?.data ?? []) as WorkoutSession[]);
       setReminders((reminderResult?.data ?? []) as EventReminder[]);
+      setCalendarCacheLoadedKey(calendarCacheKey);
       setActionError('');
     } catch (error) {
       setLoadError(err(error));
+      try {
+        const cached = calendarCacheKey ? await AsyncStorage.getItem(calendarCacheKey) : null;
+        const parsed: unknown = cached ? JSON.parse(cached) : null;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          const snapshot = parsed as Record<string, unknown>;
+          setEvents(Array.isArray(snapshot.events) ? snapshot.events as CalendarEvent[] : []);
+          setAttendance(Array.isArray(snapshot.attendance) ? snapshot.attendance as AttendanceRecord[] : []);
+          setSchedules(Array.isArray(snapshot.schedules) ? snapshot.schedules as WorkoutCalendarSchedule[] : []);
+          setSessions(Array.isArray(snapshot.sessions) ? snapshot.sessions as WorkoutSession[] : []);
+          setReminders(Array.isArray(snapshot.reminders) ? snapshot.reminders as EventReminder[] : []);
+          setCalendarCacheLoadedKey(calendarCacheKey);
+        }
+      } catch (cacheError) {
+        Alert.alert('Could not restore saved calendar data', err(cacheError));
+      }
     } finally {
       setLoading(false);
       setRefreshing(false);
     }
-  }, [calendarAllowed, workoutsAllowed, userId]);
+  }, [calendarAllowed, calendarCacheKey, offline, workoutsAllowed, userId]);
+
+  useEffect(() => {
+    if (!calendarCacheKey || calendarCacheLoadedKey !== calendarCacheKey) return;
+    AsyncStorage.setItem(calendarCacheKey, JSON.stringify({events, attendance, schedules, sessions, reminders}))
+      .catch(error => Alert.alert('Could not save calendar for offline use', err(error)));
+  }, [attendance, calendarCacheKey, calendarCacheLoadedKey, events, reminders, schedules, sessions]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
     return () => clearTimeout(timer);
   }, [loadData]);
+
+  useEffect(() => subscribeOfflineCreateSync(ownerId => {
+    if (ownerId === userId) void loadData();
+  }), [loadData, userId]);
 
   const gridDays = useMemo(() => monthGridDays(selectedDate), [selectedDate]);
   const occurrenceResult = useMemo(() => {
@@ -564,15 +630,27 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
     setEventEditorVisible(true);
   };
   const openEditEvent = (event: CalendarEvent) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Existing calendar events are read-only while offline. You can still add a new event.');
+      return;
+    }
     setEventDraft(eventToDraft(event, reminders.find(item => item.event_id === event.id)?.offset_minutes ?? null));
     setEventEditorVisible(true);
   };
   const openAttendance = (date: string) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Attendance changes are only available while online.');
+      return;
+    }
     setSelectedDate(date);
     setAttendanceDraft(attendanceToDraft(attendanceByDate.get(date)));
     setAttendanceEditorVisible(true);
   };
   const openScheduleReminder = (schedule: WorkoutCalendarSchedule) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Workout reminder changes are only available while online.');
+      return;
+    }
     setReminderSchedule(schedule);
     setScheduleReminderDraft({
       enabled: schedule.reminder_enabled,
@@ -633,6 +711,42 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
         color: draft.color,
         timezone: MANILA_ZONE,
       };
+      if (offline !== false) {
+        if (draft.id) throw new Error('Existing calendar events can only be changed while online.');
+        if (!authUserId) throw new Error('A signed-in workspace is required to save this event offline.');
+        const id = createOfflineId();
+        const now = new Date().toISOString();
+        const eventPayload = {
+          id,
+          ...values,
+          created_at: now,
+          updated_at: now,
+        };
+        const offlineChanges: Parameters<typeof enqueueOfflineCreates>[2] = [
+          {kind: 'calendar_event', payload: eventPayload},
+        ];
+        const event: CalendarEvent = eventPayload;
+        let reminder: EventReminder | null = null;
+        if (draft.reminderOffset !== null) {
+          reminder = {
+            id: createOfflineId(),
+            owner_id: userId,
+            event_id: id,
+            offset_minutes: draft.reminderOffset,
+            enabled: true,
+          };
+          offlineChanges.push({kind: 'event_reminder', payload: reminder});
+        }
+        await enqueueOfflineCreates(authUserId, userId, offlineChanges);
+        setEvents(current => [...current, event].sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at)));
+        if (reminder) {
+          setReminders(current => [...current, reminder]);
+        }
+        setEventEditorVisible(false);
+        setEventDraft(null);
+        setActionError('');
+        return;
+      }
       let savedEventId = draft.id;
       if (draft.id) {
         const {error} = await supabase.from('calendar_events').update(values)
@@ -668,6 +782,10 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   };
 
   const deleteEvent = (event: CalendarEvent) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Deleting calendar events is only available while online.');
+      return;
+    }
     Alert.alert('Delete event?', event.recurrence === 'none'
       ? `Delete "${event.title}"?`
       : `Delete the entire repeating series for "${event.title}"?`, [
@@ -688,6 +806,10 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   };
 
   const saveAttendance = async (draft: AttendanceDraft) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Attendance changes are only available while online.');
+      return;
+    }
     if (!userId) return;
     const breakMinutes = Number(draft.breakMinutes || 0);
     if (!Number.isInteger(breakMinutes) || breakMinutes < 0 || breakMinutes > 720) {
@@ -745,6 +867,10 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   };
 
   const deleteAttendance = () => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Attendance changes are only available while online.');
+      return;
+    }
     if (!userId || !attendanceByDate.has(selectedDate)) return;
     const persist = async () => {
       setAttendanceSaving(true);
@@ -776,6 +902,10 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const requestNotificationPermission = async () => false;
 
   const saveScheduleReminder = async (draft: ScheduleReminderDraft) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Workout reminder changes are only available while online.');
+      return;
+    }
     if (!userId || !reminderSchedule) return;
     setScheduleReminderSaving(true);
     try {
@@ -810,20 +940,20 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   return (
     <SafeAreaView edges={['top', 'left', 'right']} style={[styles.screen, {backgroundColor: screenBg}]}>
 
-      {calendarSection && loadError ? (
+      {calendarSection && loadError && offline !== true ? (
         <View style={[styles.errorBox, {borderColor: t.bad}]}>
           <Text style={{color: t.bad, fontWeight: '700'}}>Calendar data could not be loaded.</Text>
           <Text style={{color: t.muted, marginTop: 4}}>{loadError}</Text>
           <ActionButton label="Try again" icon="refresh" secondary onPress={() => void loadData()} />
         </View>
       ) : null}
-      {calendarSection && actionError ? (
+      {calendarSection && actionError && offline !== true ? (
         <Pressable onPress={() => setActionError('')} style={[styles.errorBox, {borderColor: t.bad}]}>
           <Text style={{color: t.bad, fontWeight: '700'}}>{actionError}</Text>
           <Text style={{color: t.muted, marginTop: 4}}>Tap to dismiss</Text>
         </Pressable>
       ) : null}
-      {calendarSection && relevantError ? (
+      {calendarSection && relevantError && offline !== true ? (
         <View style={[styles.errorBox, {borderColor: t.bad}]}>
           <Text style={{color: t.bad, fontWeight: '700'}}>Schedule display error</Text>
           <Text style={{color: t.muted, marginTop: 4}}>{relevantError}</Text>

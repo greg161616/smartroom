@@ -20,8 +20,15 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import {setAudioModeAsync, useAudioPlayer} from 'expo-audio';
 import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
+import {useNetworkStatus} from '../../components/NetworkStatusBanner';
 import {cardSurfaceStyle, contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
+import {
+  createOfflineId,
+  enqueueOfflineCreate,
+  hasPendingWorkoutSessionChanges,
+  subscribeOfflineCreateSync,
+} from '../../lib/offlineCreateQueue';
 import {manilaDateTime} from '../../lib/automation';
 import {WorkoutDemo} from '../../components/WorkoutDemo';
 import {
@@ -99,7 +106,7 @@ type WorkoutSchedule = {
 type PlayerState = {
   session: WorkoutSession;
   routine: WorkoutRoutine;
-  steps: WorkoutStep[];
+  steps: (WorkoutStep & {recordId: string})[];
   stepIndex: number;
   phase: 'exercise' | 'rest';
   endsAt: number | null;
@@ -542,10 +549,13 @@ export default function WorkoutPage({
   initialRoutineName?: string;
 } = {}) {
   const t = useTheme();
-  const {background} = useAuth();
+  const {background, session} = useAuth();
   const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const userId = workspaceOwnerId;
+  const authUserId = session?.user.id ?? null;
+  const offline = useNetworkStatus();
+  const workoutCacheKey = authUserId && userId ? `smartroom-workouts-v1:${authUserId}:${userId}` : null;
   const workoutsAllowed = canAccess('workouts');
   const [section, setSection] = useState<Section>(
     initialRoutineId?.startsWith('template:') || (!initialRoutineId && !initialRoutineName)
@@ -560,6 +570,7 @@ export default function WorkoutPage({
   const [customRoutines, setCustomRoutines] = useState<WorkoutRoutine[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
   const [schedules, setSchedules] = useState<WorkoutSchedule[]>([]);
+  const [workoutCacheLoadedKey, setWorkoutCacheLoadedKey] = useState<string | null>(null);
   const [difficulty, setDifficulty] = useState<WorkoutDifficulty>('Beginner');
   const [category, setCategory] = useState<WorkoutCategory | 'All'>('All');
   const [duration, setDuration] = useState<number>(10);
@@ -637,6 +648,41 @@ export default function WorkoutPage({
         }
       } catch (error) {
         setActionError(`Saved exercise cache could not be read: ${err(error)}`);
+      }
+      if (offline !== false) {
+        const cached = workoutCacheKey ? await AsyncStorage.getItem(workoutCacheKey) : null;
+        if (cached) {
+          const parsed: unknown = JSON.parse(cached);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Saved workout data is invalid.');
+          }
+          const snapshot = parsed as Record<string, unknown>;
+          setCustomRoutines(Array.isArray(snapshot.routines) ? snapshot.routines as WorkoutRoutine[] : []);
+          setSessions(Array.isArray(snapshot.sessions) ? snapshot.sessions as WorkoutSession[] : []);
+          setSchedules(Array.isArray(snapshot.schedules) ? snapshot.schedules as WorkoutSchedule[] : []);
+          const savedPlayer = snapshot.player;
+          if (savedPlayer && typeof savedPlayer === 'object' && 'session' in savedPlayer && 'steps' in savedPlayer
+            && Array.isArray(savedPlayer.steps)) {
+            const playerState = savedPlayer as PlayerState;
+            const remainingSeconds = playerState.endsAt === null
+              ? playerState.remainingSeconds
+              : Math.max(0, Math.ceil((playerState.endsAt - Date.now()) / 1000));
+            updatePlayer({...playerState, paused: true, endsAt: null, remainingSeconds});
+          } else {
+            updatePlayer(null);
+          }
+        } else {
+          setCustomRoutines([]);
+          setSessions([]);
+          setSchedules([]);
+          updatePlayer(null);
+        }
+        setLibrary(cachedExercises);
+        setOfflineCatalog(true);
+        setWorkoutCacheLoadedKey(workoutCacheKey);
+        setLoadError('');
+        setLoading(false);
+        return;
       }
       let exerciseRows = cachedExercises;
       if (!useFreshCache) {
@@ -720,20 +766,51 @@ export default function WorkoutPage({
       setCustomRoutines(routines);
       setSessions(completedSessions);
       setSchedules((scheduleResult.data ?? []) as WorkoutSchedule[]);
+      setWorkoutCacheLoadedKey(workoutCacheKey);
       setLoadError('');
     } catch (error) {
       setLibrary(cachedExercises);
       setOfflineCatalog(true);
       setLoadError(`Cloud workout data is unavailable. Exercise browsing is available offline; saving routines and tracking progress require a connection. ${err(error)}`);
+      try {
+        const cached = workoutCacheKey ? await AsyncStorage.getItem(workoutCacheKey) : null;
+        if (cached) {
+          const parsed: unknown = JSON.parse(cached);
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw new Error('Saved workout data is invalid.');
+          }
+          const snapshot = parsed as Record<string, unknown>;
+          setCustomRoutines(Array.isArray(snapshot.routines) ? snapshot.routines as WorkoutRoutine[] : []);
+          setSessions(Array.isArray(snapshot.sessions) ? snapshot.sessions as WorkoutSession[] : []);
+          setSchedules(Array.isArray(snapshot.schedules) ? snapshot.schedules as WorkoutSchedule[] : []);
+          setWorkoutCacheLoadedKey(workoutCacheKey);
+        }
+      } catch (cacheError) {
+        Alert.alert('Could not restore saved workout data', err(cacheError));
+      }
     } finally {
       setLoading(false);
     }
-  }, [userId, workoutsAllowed]);
+  }, [offline, userId, workoutCacheKey, workoutsAllowed]);
+
+  useEffect(() => {
+    if (!workoutCacheKey || workoutCacheLoadedKey !== workoutCacheKey) return;
+    AsyncStorage.setItem(workoutCacheKey, JSON.stringify({
+      routines: customRoutines,
+      sessions,
+      schedules,
+      player,
+    })).catch(error => setActionError(`Saved workout data could not be updated: ${err(error)}`));
+  }, [customRoutines, player, schedules, sessions, workoutCacheKey, workoutCacheLoadedKey]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
     return () => clearTimeout(timer);
   }, [loadData]);
+
+  useEffect(() => subscribeOfflineCreateSync(ownerId => {
+    if (ownerId === userId) void loadData();
+  }), [loadData, userId]);
 
   const templates = useMemo(() => createTemplateRoutines(library), [library]);
   const allRoutines = useMemo(() => [...templates, ...customRoutines], [customRoutines, templates]);
@@ -757,17 +834,32 @@ export default function WorkoutPage({
     finishingRef.current = true;
     const endedAt = new Date();
     try {
-      const {error} = await supabase.from('workout_sessions').update({
+      const completedSession: WorkoutSession = {
+        ...current.session,
         status: 'completed',
         completed_at: endedAt.toISOString(),
         duration_seconds: Math.max(0, Math.floor((endedAt.getTime() - Date.parse(current.session.started_at)) / 1000)),
-      }).eq('id', current.session.id).eq('owner_id', userId).select('id').single();
-      if (error) throw error;
+      };
+      const pending = authUserId
+        ? await hasPendingWorkoutSessionChanges(authUserId, userId, current.session.id)
+        : false;
+      if (offline !== false || pending) {
+        if (!authUserId) throw new Error('A signed-in workspace is required to save workout progress offline.');
+        await enqueueOfflineCreate(authUserId, userId, 'workout_session', completedSession);
+      } else {
+        const {error} = await supabase.from('workout_sessions').update({
+          status: completedSession.status,
+          completed_at: completedSession.completed_at,
+          duration_seconds: completedSession.duration_seconds,
+        }).eq('id', current.session.id).eq('owner_id', userId).select('id').single();
+        if (error) throw error;
+      }
+      setSessions(currentSessions => [completedSession, ...currentSessions.filter(item => item.id !== completedSession.id)]);
       updatePlayer(null);
       setPlayerError('');
       setToast(`${current.session.routine_name} completed`);
       setSection('progress');
-      await loadData();
+      if (offline === false && !pending) await loadData();
     } catch (error) {
       const message = err(error);
       setPlayerError(message);
@@ -775,7 +867,7 @@ export default function WorkoutPage({
     } finally {
       finishingRef.current = false;
     }
-  }, [loadData, updatePlayer, userId]);
+  }, [authUserId, loadData, offline, updatePlayer, userId]);
 
   const cancelWorkout = useCallback(async () => {
     const current = playerRef.current;
@@ -788,20 +880,33 @@ export default function WorkoutPage({
     const endedAt = new Date();
     const durationSeconds = Math.max(0, Math.floor((endedAt.getTime() - Date.parse(current.session.started_at)) / 1000));
     try {
-      const {error} = await supabase.from('workout_sessions').update({
-        status: 'abandoned',
-        duration_seconds: durationSeconds,
-        cancel_reason: reasonText,
-      }).eq('id', current.session.id).eq('owner_id', userId).select('id').single();
-
-      if (error && error.message.includes('cancel_reason')) {
-        const fallback = await supabase.from('workout_sessions').update({
+      const pending = authUserId
+        ? await hasPendingWorkoutSessionChanges(authUserId, userId, current.session.id)
+        : false;
+      if (offline !== false || pending) {
+        if (!authUserId) throw new Error('A signed-in workspace is required to save workout progress offline.');
+        await enqueueOfflineCreate(authUserId, userId, 'workout_session', {
+          ...current.session,
+          status: 'abandoned',
+          completed_at: null,
+          duration_seconds: durationSeconds,
+        });
+      } else {
+        const {error} = await supabase.from('workout_sessions').update({
           status: 'abandoned',
           duration_seconds: durationSeconds,
+          cancel_reason: reasonText,
         }).eq('id', current.session.id).eq('owner_id', userId).select('id').single();
-        if (fallback.error) throw fallback.error;
-      } else if (error) {
-        throw error;
+
+        if (error && error.message.includes('cancel_reason')) {
+          const fallback = await supabase.from('workout_sessions').update({
+            status: 'abandoned',
+            duration_seconds: durationSeconds,
+          }).eq('id', current.session.id).eq('owner_id', userId).select('id').single();
+          if (fallback.error) throw fallback.error;
+        } else if (error) {
+          throw error;
+        }
       }
       setCancelVisible(false);
       setCancelReason('');
@@ -809,29 +914,42 @@ export default function WorkoutPage({
       updatePlayer(null);
       setPlayerError('');
       setToast(`${current.session.routine_name} cancelled (${reasonText})`);
-      await loadData();
+      if (offline === false && !pending) await loadData();
     } catch (error) {
       setPlayerError(err(error));
     } finally {
       setCancelling(false);
     }
-  }, [cancelDetail, cancelReason, cancelling, loadData, updatePlayer, userId]);
+  }, [authUserId, cancelDetail, cancelReason, cancelling, loadData, offline, updatePlayer, userId]);
 
   const advanceWorkoutStep = useCallback(async (current: PlayerState) => {
     if (current.phase === 'exercise' && userId) {
       const step = current.steps[current.stepIndex];
-      const {error} = await supabase.from('workout_sets').insert({
+      const workoutSet = {
+        id: step.recordId,
         owner_id: userId,
         session_id: current.session.id,
         exercise_id: step.exercise.id,
         set_number: step.setNumber,
         reps_completed: step.reps,
         duration_seconds: step.workSeconds,
-      });
-      if (error) {
-        setPlayerError(error.message);
-        updatePlayer({...current, paused: true, endsAt: null});
-        return;
+        completed_at: new Date().toISOString(),
+      };
+      if (offline !== false) {
+        if (!authUserId) {
+          setPlayerError('A signed-in workspace is required to save workout progress offline.');
+          updatePlayer({...current, paused: true, endsAt: null});
+          return;
+        }
+        await enqueueOfflineCreate(authUserId, userId, 'workout_set', workoutSet);
+      } else {
+        const {error} = await supabase.from('workout_sets')
+          .upsert(workoutSet, {onConflict: 'id', ignoreDuplicates: true});
+        if (error) {
+          setPlayerError(error.message);
+          updatePlayer({...current, paused: true, endsAt: null});
+          return;
+        }
       }
       setPlayerError('');
       if (step.restSeconds > 0) {
@@ -881,7 +999,7 @@ export default function WorkoutPage({
       remainingSeconds: repBased ? 0 : nextStep.workSeconds,
       endsAt: repBased ? null : Date.now() + nextStep.workSeconds * 1000,
     });
-  }, [finishWorkout, playRestCue, updatePlayer, userId]);
+  }, [authUserId, finishWorkout, offline, playRestCue, updatePlayer, userId]);
 
   useEffect(() => {
     if (!player || player.paused || player.endsAt === null) return;
@@ -895,6 +1013,8 @@ export default function WorkoutPage({
         setTransitioning(true);
         void advanceWorkoutStep(current).catch(error => {
           setPlayerError(err(error));
+          const latest = playerRef.current;
+          if (latest) updatePlayer({...latest, paused: true, endsAt: null});
         }).finally(() => {
           transitionRef.current = false;
           setTransitioning(false);
@@ -906,25 +1026,44 @@ export default function WorkoutPage({
 
   const startWorkout = async (routine: WorkoutRoutine) => {
     if (!userId) return;
-    if (offlineCatalog || routine.exercises.some(item => item.exercise.id.startsWith('offline:'))) {
-      Alert.alert('Connect to start this workout', 'The offline exercise library is available for browsing. Connect to save workout sessions and progress.');
+    if (routine.exercises.some(item => item.exercise.id.startsWith('offline:'))) {
+      Alert.alert('Connect to start this workout', 'This routine uses exercises that are not synced yet. Connect to the internet before starting it.');
       return;
     }
-    const steps = buildWorkoutSteps(routine, duration, library);
+    const steps = buildWorkoutSteps(routine, duration, library)
+      .map(step => ({...step, recordId: createOfflineId()}));
     if (!steps.length) {
       Alert.alert('Routine has no exercises', 'Edit this routine and add at least one exercise before starting.');
       return;
     }
     try {
-      const {data, error} = await supabase.from('workout_sessions').insert({
-        owner_id: userId,
-        plan_id: routine.planId,
-        routine_name: routine.name,
-        difficulty: routine.difficulty,
-        planned_duration_minutes: duration,
-      }).select('*').single();
-      if (error) throw error;
-      const workoutSession = data as WorkoutSession;
+      let workoutSession: WorkoutSession;
+      if (offline !== false) {
+        if (!authUserId) throw new Error('A signed-in workspace is required to start a workout offline.');
+        workoutSession = {
+          id: createOfflineId(),
+          owner_id: userId,
+          plan_id: routine.planId,
+          routine_name: routine.name,
+          difficulty: routine.difficulty,
+          planned_duration_minutes: duration,
+          status: 'in_progress',
+          started_at: new Date().toISOString(),
+          completed_at: null,
+          duration_seconds: 0,
+        };
+        await enqueueOfflineCreate(authUserId, userId, 'workout_session', workoutSession);
+      } else {
+        const {data, error} = await supabase.from('workout_sessions').insert({
+          owner_id: userId,
+          plan_id: routine.planId,
+          routine_name: routine.name,
+          difficulty: routine.difficulty,
+          planned_duration_minutes: duration,
+        }).select('*').single();
+        if (error) throw error;
+        workoutSession = data as WorkoutSession;
+      }
       const firstStep = steps[0];
       const repBased = firstStep.reps > 0;
       setPlayerError('');
@@ -994,6 +1133,10 @@ export default function WorkoutPage({
   };
 
   const openRoutineEditor = (routine?: WorkoutRoutine, exerciseToAdd?: Exercise) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Routine changes are only available while online. You can still add a workout session.');
+      return;
+    }
     setEditingRoutine(routine ?? null);
     setRoutineDraft(routine ? {
       name: routine.name,
@@ -1022,6 +1165,10 @@ export default function WorkoutPage({
   };
 
   const saveRoutine = async (draft: RoutineDraft) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Routine changes are only available while online.');
+      return;
+    }
     if (!userId) return;
     if (!draft.name.trim()) {
       Alert.alert('Name your routine', 'Enter a name before saving.');
@@ -1061,6 +1208,10 @@ export default function WorkoutPage({
   };
 
   const deleteRoutine = (routine: WorkoutRoutine) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Deleting routines is only available while online.');
+      return;
+    }
     Alert.alert('Delete routine?', `“${routine.name}” will be deleted. Workout history will remain.`, [
       {text: 'Cancel', style: 'cancel'},
       {text: 'Delete', style: 'destructive', onPress: () => {
@@ -1078,6 +1229,10 @@ export default function WorkoutPage({
   };
 
   const openScheduleEditor = () => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Workout schedule changes are only available while online.');
+      return;
+    }
     setScheduleDraft({
       routineId: allRoutines[0]?.id ?? '',
       frequency: 'weekly',
@@ -1089,6 +1244,10 @@ export default function WorkoutPage({
   };
 
   const saveSchedule = async () => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Workout schedule changes are only available while online.');
+      return;
+    }
     if (!userId) return;
     const routine = allRoutines.find(item => item.id === scheduleDraft.routineId);
     if (!routine) {
@@ -1138,6 +1297,10 @@ export default function WorkoutPage({
   };
 
   const toggleSchedule = async (schedule: WorkoutSchedule) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Workout schedule changes are only available while online.');
+      return;
+    }
     const enabled = !schedule.enabled;
     const nextReminder = enabled
       ? nextScheduledWorkoutStart(
@@ -1165,6 +1328,10 @@ export default function WorkoutPage({
   };
 
   const deleteSchedule = (schedule: WorkoutSchedule) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Deleting workout schedules is only available while online.');
+      return;
+    }
     Alert.alert('Delete schedule?', `Remove the ${schedule.routine_name} reminder?`, [
       {text: 'Cancel', style: 'cancel'},
       {text: 'Delete', style: 'destructive', onPress: () => {
@@ -1234,7 +1401,7 @@ export default function WorkoutPage({
           ))}
         </ScrollView>
 
-        {loadError ? (
+        {loadError && offline !== true ? (
           <Card style={styles.errorCard}>
             <Text style={{color: t.bad, fontWeight: '700'}}>
               {offlineCatalog ? 'Offline exercise library' : 'Workout data could not be loaded'}
@@ -1244,7 +1411,7 @@ export default function WorkoutPage({
             <ActionButton label="Retry" icon="refresh" secondary onPress={() => void loadData()} />
           </Card>
         ) : null}
-        {actionError ? (
+        {actionError && offline !== true ? (
           <Pressable onPress={() => setActionError('')} style={[styles.notice, {backgroundColor: `${PURPLE}18`, borderColor: `${PURPLE}55`}]}>
             <Text style={{color: t.text, flex: 1}}>{actionError}</Text>
             <Ionicons name="close" size={18} color={t.muted} />
@@ -1632,7 +1799,7 @@ export default function WorkoutPage({
                 ) : (
                   <Text style={[styles.mutedText, {color: t.muted, textAlign: 'center'}]}>Breathe slowly and get ready for your next set.</Text>
                 )}
-                {playerError ? (
+                {playerError && offline !== true ? (
                   <Card style={styles.errorCard}>
                     <Text style={{color: t.bad}}>Workout progress could not be saved: {playerError}</Text>
                     <Text style={[styles.mutedText, {color: t.muted}]}>Retry the step or finish after checking your connection.</Text>

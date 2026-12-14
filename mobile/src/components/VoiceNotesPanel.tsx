@@ -21,6 +21,8 @@ import {AudioQuality, IOSOutputFormat, setAudioModeAsync, requestRecordingPermis
 import {uuid} from 'expo';
 import {err, useTheme} from './ui';
 import {useAppUpdates} from './AppUpdateProvider';
+import {useAuth} from '../contexts/AppContext';
+import {enqueueOfflineCreates} from '../lib/offlineCreateQueue';
 import {supabase} from '../lib/supabase';
 import {
   getSignedVoiceAudio,
@@ -122,6 +124,7 @@ function Waveform({values, color, inactiveColor}: {values: number[]; color: stri
 
 export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
   const t = useTheme();
+  const {session} = useAuth();
   const {setReloadBlocker} = useAppUpdates();
   const recorder = useAudioRecorder(RECORDING_OPTIONS);
   const recorderState = useAudioRecorderState(recorder, 180);
@@ -717,6 +720,43 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
     const end = new Date(start.getTime() + duration * 60_000);
     const eventId = calendarTask.id;
     try {
+      if (!online) {
+        const accountUserId = session?.user.id;
+        if (!accountUserId) throw new Error('A signed-in workspace is required to save this event offline.');
+        const now = new Date().toISOString();
+        const eventPayload = {
+          id: eventId,
+          owner_id: userId,
+          title: calendarTask.task.slice(0, 120),
+          description: `Created from voice note: ${detail.title}`,
+          event_type: 'Reminder',
+          start_at: start.toISOString(),
+          end_at: end.toISOString(),
+          all_day: false,
+          recurrence: 'none',
+          recurrence_until: null,
+          color: '#F59E0B',
+          timezone: 'Asia/Manila',
+          created_at: now,
+          updated_at: now,
+        };
+        const offlineChanges: Parameters<typeof enqueueOfflineCreates>[2] = [
+          {kind: 'calendar_event', payload: eventPayload},
+        ];
+        if (calendarReminder) {
+          offlineChanges.push({kind: 'event_reminder', payload: {
+            id: uuid.v4(),
+            owner_id: userId,
+            event_id: eventId,
+            offset_minutes: 15,
+            enabled: true,
+          }});
+        }
+        await enqueueOfflineCreates(accountUserId, userId, offlineChanges);
+        setCalendarTask(null);
+        Alert.alert('Saved offline', 'The event will sync when internet returns.');
+        return;
+      }
       const {error} = await supabase.from('calendar_events').upsert({
         id: eventId,
         owner_id: userId,
@@ -776,7 +816,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
         </Pressable>
       </View>
 
-      {screenError ? (
+      {screenError && online ? (
         <View style={[styles.errorBox, {backgroundColor: t.soft, borderColor: t.line}]}>
           <Text style={{color: t.bad, flex: 1, fontSize: 12}}>{screenError}</Text>
           <Pressable onPress={() => setScreenError('')}><Ionicons name="close" size={18} color={t.muted} /></Pressable>
@@ -796,7 +836,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
           <Pressable key={id} onPress={() => openDetail(record, local)} style={[styles.recordCard, {borderColor: t.line}]}>
             <View style={{flex: 1, gap: 4}}>
               <Text numberOfLines={1} style={{color: t.text, fontWeight: '700'}}>{title}</Text>
-              <Text numberOfLines={2} style={{color: t.muted, fontSize: 12}}>{summary || record?.error_message || statusLabel(status)}</Text>
+              <Text numberOfLines={2} style={{color: t.muted, fontSize: 12}}>{summary || (online ? record?.error_message : null) || statusLabel(status)}</Text>
             </View>
             <Text style={{color: status === 'failed' ? t.bad : status === 'completed' ? t.good : t.muted, fontSize: 11}}>
               {statusLabel(status)}
@@ -901,12 +941,12 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
             ))}
           </View>
           <ScrollView contentContainerStyle={styles.detailContent} keyboardShouldPersistTaps="handled">
-            <TextInput value={editTitle} onChangeText={setEditTitle} placeholder="Title" placeholderTextColor={t.muted}
+            <TextInput value={editTitle} onChangeText={setEditTitle} editable={online} placeholder="Title" placeholderTextColor={t.muted}
               style={[styles.editTitle, {color: t.text, borderColor: t.line}]} maxLength={200} />
             {tab === 'summary' ? (
               <>
                 <Text style={[styles.sectionLabel, {color: t.text}]}>Executive summary</Text>
-                <TextInput value={editSummary} onChangeText={setEditSummary} placeholder="Summary will appear after processing."
+                <TextInput value={editSummary} onChangeText={setEditSummary} editable={online} placeholder="Summary will appear after processing."
                   placeholderTextColor={t.muted} multiline textAlignVertical="top"
                   style={[styles.editText, {color: t.text, backgroundColor: t.soft, borderColor: t.line}]} />
                 {detail?.key_points?.length ? (
@@ -932,7 +972,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
             ) : tab === 'transcript' ? (
               <>
                 <Text style={[styles.sectionLabel, {color: t.text}]}>Full transcript</Text>
-                <TextInput value={editTranscript} onChangeText={setEditTranscript}
+                <TextInput value={editTranscript} onChangeText={setEditTranscript} editable={online}
                   placeholder={detail?.status === 'completed' ? 'Transcript is empty.' : 'Transcript will appear after recording is processed.'}
                   placeholderTextColor={t.muted} multiline textAlignVertical="top"
                   style={[styles.editText, {color: t.text, backgroundColor: t.soft, borderColor: t.line, minHeight: 300}]} />
@@ -949,7 +989,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
                         <Text style={{color: t.muted, fontSize: 12}}>{action.deadline_text || action.due_at}</Text>
                       ) : null}
                     </View>
-                    <Pressable onPress={() => openCalendarDraft(action)} style={[styles.scheduleButton, {borderColor: t.line}]}>
+                    <Pressable disabled={!online} onPress={() => openCalendarDraft(action)} style={[styles.scheduleButton, {borderColor: t.line, opacity: online ? 1 : 0.5}]}>
                       <Ionicons name="calendar-outline" size={16} color={t.accent} />
                       <Text style={{color: t.accent, fontWeight: '700', fontSize: 12}}>Schedule</Text>
                     </Pressable>
@@ -957,11 +997,13 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
                 )) : <Text style={{color: t.muted}}>No action items were identified in this recording.</Text>}
               </>
             )}
-            {detail?.error_message || detailPending?.error ? (
+            {online && (detail?.error_message || detailPending?.error) ? (
               <Text style={{color: t.bad}}>{detail?.error_message ?? detailPending?.error}</Text>
             ) : null}
           </ScrollView>
           <View style={[styles.detailFooter, {borderTopColor: t.line}]}>
+            {!online ? <Text style={{color: t.warn, fontSize: 12}}>Connect to edit or retry this voice note.</Text> : null}
+            {online ? <>
             {(detail?.status === 'failed' || detailPending?.status === 'failed') && !detail?.transcript.trim() ? (
               <Pressable onPress={() => {
                 const item = detailPending ?? pending.find(entry => entry.id === detail?.id);
@@ -987,6 +1029,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
             <Pressable onPress={() => void saveEdits()} disabled={savingEdit || regenerating} style={[styles.saveButton, {backgroundColor: t.accent}]}>
               {savingEdit ? <ActivityIndicator size="small" color={t.bg} /> : <Text style={{color: t.bg, fontWeight: '700'}}>Save changes</Text>}
             </Pressable>
+            </> : null}
           </View>
         </View>
       </Modal>

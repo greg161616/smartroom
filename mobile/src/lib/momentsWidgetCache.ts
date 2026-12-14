@@ -1,10 +1,11 @@
 import * as FileSystem from 'expo-file-system/legacy';
-import {widgetsDirectory} from 'expo-widgets';
+import {requireOptionalNativeModule} from 'expo';
 import {momentsApi} from './momentsApi';
 import {supabase} from './supabase';
 import {EMPTY_MOMENTS_WIDGET, type MomentsWidgetMoment, type MomentsWidgetProps} from '../widgets/momentsWidgetTypes';
 
 const CACHE_PREFIX = 'smartroom-moments-widget-';
+const expoWidgetsModule = requireOptionalNativeModule<{widgetsDirectory?: string}>('ExpoWidgets');
 
 type MomentWidgetRecord = {
   id: string;
@@ -19,6 +20,7 @@ type MomentViewUrls = {
 };
 
 function requireWidgetsDirectory() {
+  const widgetsDirectory = expoWidgetsModule?.widgetsDirectory;
   if (!widgetsDirectory) throw new Error('The shared Moments widget storage is unavailable.');
   return widgetsDirectory.replace(/\/+$/, '');
 }

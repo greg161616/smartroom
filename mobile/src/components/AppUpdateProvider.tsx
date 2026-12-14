@@ -53,7 +53,7 @@ const OTA_RELOAD_ATTEMPT_KEY = 'smartroom.ota.reload-attempt';
 const APK_AUTO_DOWNLOAD_KEY = 'smartroom.apk.auto-download';
 const APK_DIRECTORY_NAME = 'smartroom-apk-updates';
 const APK_FILE_PREFIX = 'smartroom-update-';
-const MAX_APK_SIZE_BYTES = 100 * 1024 * 1024;
+const MAX_APK_SIZE_BYTES = 200 * 1024 * 1024;
 const RETRY_DELAYS_MS = [0, 2000, 8000];
 
 function formatUnknownError(error: unknown) {

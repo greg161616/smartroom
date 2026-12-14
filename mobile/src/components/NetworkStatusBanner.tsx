@@ -1,18 +1,18 @@
-import React, {useEffect, useState} from 'react';
+import React, {createContext, useContext, useEffect, useState} from 'react';
 import {Text, View} from 'react-native';
 import {Ionicons} from '@expo/vector-icons';
 import * as Network from 'expo-network';
 import {useSafeAreaInsets} from 'react-native-safe-area-context';
 import {useTheme} from './ui';
 
+const NetworkStatusContext = createContext<boolean | null>(null);
+
 function hasInternet(state: Network.NetworkState) {
   return state.isConnected === true && state.isInternetReachable !== false;
 }
 
-export function NetworkStatusBanner() {
-  const t = useTheme();
-  const insets = useSafeAreaInsets();
-  const [offline, setOffline] = useState(false);
+export function NetworkStatusProvider({children}: {children: React.ReactNode}) {
+  const [offline, setOffline] = useState<boolean | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -32,7 +32,19 @@ export function NetworkStatusBanner() {
     };
   }, []);
 
-  if (!offline) return null;
+  return <NetworkStatusContext.Provider value={offline}>{children}</NetworkStatusContext.Provider>;
+}
+
+export function useNetworkStatus() {
+  return useContext(NetworkStatusContext);
+}
+
+export function NetworkStatusBanner() {
+  const t = useTheme();
+  const insets = useSafeAreaInsets();
+  const offline = useNetworkStatus();
+
+  if (offline !== true) return null;
 
   return (
     <View pointerEvents="box-none" style={{position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 1000, elevation: 1000}}>
@@ -63,7 +75,7 @@ export function NetworkStatusBanner() {
       >
         <Ionicons name="cloud-offline-outline" size={18} color={t.warn}/>
         <Text style={{color: t.text, fontSize: 13, fontWeight: '700', flexShrink: 1}}>
-          No internet · Voice notes will process when you reconnect
+          No internet · Using saved data where available
         </Text>
       </View>
     </View>

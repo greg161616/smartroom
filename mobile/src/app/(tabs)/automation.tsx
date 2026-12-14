@@ -14,9 +14,11 @@ import {
 import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import * as Notifications from 'expo-notifications';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useRouter} from 'expo-router';
 import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
+import {useNetworkStatus} from '../../components/NetworkStatusBanner';
 import {cardSurfaceStyle, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {manilaDateTime, parseManila} from '../../lib/automation';
@@ -206,12 +208,15 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const {workspaceOwnerId, canAccess, switchWorkspace} = useWorkspace();
   const userId = workspaceOwnerId;
   const accountUserId = session?.user.id;
+  const offline = useNetworkStatus();
+  const notificationCacheKey = accountUserId ? `smartroom-notifications-v1:${accountUserId}` : null;
   const activityAllowed = canAccess('activity');
   const calendarAllowed = canAccess('calendar');
   const workoutsAllowed = canAccess('workouts');
   const salaryAllowed = canAccess('salary');
   const [automations, setAutomations] = useState<AutomationRow[]>([]);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
+  const [notificationCacheLoadedKey, setNotificationCacheLoadedKey] = useState<string | null>(null);
   const [failedDeliveryCount, setFailedDeliveryCount] = useState(0);
   const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);
   const [upcoming, setUpcoming] = useState<UpcomingReminder[]>([]);
@@ -247,6 +252,23 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     }
     setLoading(true);
     setError('');
+    if (offline !== false) {
+      try {
+        const cached = notificationCacheKey ? await AsyncStorage.getItem(notificationCacheKey) : null;
+        const parsed: unknown = cached ? JSON.parse(cached) : [];
+        if (!Array.isArray(parsed)) throw new Error('Saved notifications are invalid.');
+        setNotifications(parsed as NotificationRow[]);
+        setNotificationCacheLoadedKey(notificationCacheKey);
+        setAutomations([]);
+        setUpcoming([]);
+        setError('');
+      } catch (loadError) {
+        setError(offline === true ? '' : err(loadError));
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     try {
       if (embedded) {
         const [notificationResult, deliveryResult] = await Promise.all([
@@ -262,6 +284,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           ...item,
           delivery_error: failedByNotification.get(item.id) ?? null,
         })));
+        setNotificationCacheLoadedKey(notificationCacheKey);
         setFailedDeliveryCount(new Set(failedDeliveries.map(item => item.notification_id)).size);
         return;
       }
@@ -296,6 +319,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
       }));
       setAutomations(automationRows);
       setNotifications(notificationRows);
+      setNotificationCacheLoadedKey(notificationCacheKey);
       setFailedDeliveryCount(new Set(failedDeliveries.map(item => item.notification_id)).size);
       if (preferenceResult.data) {
         const row = preferenceResult.data as Record<string, unknown>;
@@ -395,12 +419,22 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     } finally {
       setLoading(false);
     }
-  }, [accountUserId, activityAllowed, calendarAllowed, embedded, salaryAllowed, userId, workoutsAllowed]);
+  }, [accountUserId, activityAllowed, calendarAllowed, embedded, notificationCacheKey, offline, salaryAllowed, userId, workoutsAllowed]);
+
+  useEffect(() => {
+    if (!notificationCacheKey || notificationCacheLoadedKey !== notificationCacheKey) return;
+    AsyncStorage.setItem(notificationCacheKey, JSON.stringify(notifications))
+      .catch(cacheError => setError(`Could not save notifications for offline use: ${err(cacheError)}`));
+  }, [notificationCacheKey, notificationCacheLoadedKey, notifications]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
     return () => clearTimeout(timer);
   }, [loadData]);
+
+  useEffect(() => {
+    if (offline !== false) setSelectedNotificationIds(new Set());
+  }, [offline]);
 
   const counts = useMemo(() => ({
     upcoming: automations.filter(item => item.enabled && item.status === 'active' && item.next_run_at).length + upcoming.length,
@@ -413,6 +447,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   }), [automations, failedDeliveryCount, notifications, upcoming]);
 
   const persistPreferences = async (value: NotificationPreferences) => {
+    if (offline !== false) throw new Error('Notification settings can only be changed while online.');
     if (!accountUserId) return;
     const timeFields = [
       value.time_in_reminder_time,
@@ -488,6 +523,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const saveAutomation = async () => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Reminder changes are only available while online.');
+      return;
+    }
     if (!userId || !activityAllowed || !draft.title.trim() || !draft.body.trim()) {
       setError('Enter a title and reminder message.');
       return;
@@ -532,6 +571,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const beginEdit = (automation: AutomationRow) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Reminder changes are only available while online.');
+      return;
+    }
     const dateTime = localDateTime(automation.next_run_at ?? automation.schedule_at);
     setEditingId(automation.id);
     setDraft({
@@ -546,6 +589,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const toggleAutomation = async (automation: AutomationRow) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Reminder changes are only available while online.');
+      return;
+    }
     const nextEnabled = !automation.enabled;
     const {error: updateError} = await supabase.from('automations').update({
       enabled: nextEnabled,
@@ -557,6 +604,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const deleteAutomation = (automation: AutomationRow) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Deleting reminders is only available while online.');
+      return;
+    }
     const remove = async () => {
       const {error: deleteError} = await supabase.from('automations').delete()
         .eq('id', automation.id).eq('owner_id', userId);
@@ -574,6 +625,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const createTestNotification = async () => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Creating test notifications is only available while online.');
+      return;
+    }
     const {error: testError} = await supabase.rpc('create_test_notification');
     if (testError) setError(testError.message);
     else void loadData();
@@ -583,6 +638,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     notification: NotificationRow,
     action: 'read' | 'dismiss' | 'complete' | 'snooze',
   ) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Notification actions are only available while online.');
+      return;
+    }
     if (!accountUserId) return;
     const update = action === 'snooze'
       ? {status: 'snoozed', snoozed_until: new Date(Date.now() + 15 * 60_000).toISOString(), read_at: null}
@@ -598,6 +657,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const deleteNotifications = async (ids: string[]) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Deleting notifications is only available while online.');
+      return;
+    }
     if (!ids.length) return;
     if (!accountUserId) {
       setError('Sign in to delete notifications.');
@@ -621,6 +684,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const confirmDeleteNotifications = (ids: string[]) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Notification actions are only available while online.');
+      return;
+    }
     if (!ids.length) return;
     const title = ids.length === 1 ? 'Delete notification?' : `Delete ${ids.length} notifications?`;
     const message = ids.length === 1
@@ -638,6 +705,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const toggleNotificationSelection = (id: string) => {
+    if (offline !== false) return;
     setSelectedNotificationIds(current => {
       const next = new Set(current);
       if (next.has(id)) next.delete(id);
@@ -647,11 +715,16 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const beginNotificationSelection = (id: string) => {
+    if (offline !== false) return;
     longPressHandledRef.current = true;
     setSelectedNotificationIds(current => new Set(current).add(id));
   };
 
   const revealAllNotifications = async () => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Loading older notifications is only available while online.');
+      return;
+    }
     if (!accountUserId || loadingAllNotifications) return;
     setLoadingAllNotifications(true);
     setError('');
@@ -697,6 +770,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   };
 
   const openNotification = async (notification: NotificationRow) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Opening notification actions is only available while online.');
+      return;
+    }
     if (notification.data.type === 'moment_shared' || notification.data.type === 'moment_reaction'
       || notification.data.type === 'moment_comment') {
       const ownerId = typeof notification.data.workspaceOwnerId === 'string'
@@ -753,7 +830,20 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const displayedNotifications = embedded && !showAllNotifications
     ? notificationsToDisplay.slice(0, NOTIFICATION_PREVIEW_COUNT)
     : notificationsToDisplay;
-  const selectionMode = selectedNotificationIds.size > 0;
+  const selectionMode = offline === false && selectedNotificationIds.size > 0;
+  const allDisplayedNotificationsSelected = displayedNotifications.length > 0
+    && displayedNotifications.every(notification => selectedNotificationIds.has(notification.id));
+  const toggleSelectAllDisplayedNotifications = () => {
+    if (offline !== false) return;
+    setSelectedNotificationIds(current => {
+      const next = new Set(current);
+      displayedNotifications.forEach(notification => {
+        if (allDisplayedNotificationsSelected) next.delete(notification.id);
+        else next.add(notification.id);
+      });
+      return next;
+    });
+  };
 
   const cardStyle = cardSurfaceStyle(t, 16);
   const setTime = (key: 'time_in_reminder_time' | 'time_out_reminder_time' | 'missing_attendance_reminder_time' | 'salary_reminder_time', value: string) => {
@@ -781,7 +871,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           <Ionicons name="notifications" color={t.accent} size={26} />
         </View>
 
-        {error ? (
+        {error && offline !== true ? (
           <View style={{padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.bad, backgroundColor: t.card}}>
             <Text style={{color: t.bad}}>{error}</Text>
           </View>
@@ -1007,6 +1097,11 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
             {selectionMode ? (
               <View style={{flexDirection: 'row', alignItems: 'center', gap: 8}}>
                 <ActionButton
+                  label={allDisplayedNotificationsSelected ? 'Deselect all' : 'Select all'}
+                  secondary
+                  onPress={toggleSelectAllDisplayedNotifications}
+                />
+                <ActionButton
                 label={deletingNotifications ? 'Deleting…' : 'Delete'}
                   secondary
                   disabled={deletingNotifications}
@@ -1022,7 +1117,15 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                 </Pressable>
               </View>
             ) : (
-              <Text style={{color: t.accent, fontWeight: '700'}}>{counts.unread} unread</Text>
+              <View style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
+                <Text style={{color: t.accent, fontWeight: '700'}}>{counts.unread} unread</Text>
+                {offline === false ? <ActionButton
+                  label="Select all"
+                  secondary
+                  disabled={!displayedNotifications.length}
+                  onPress={toggleSelectAllDisplayedNotifications}
+                /> : null}
+              </View>
             )}
           </View>
           {!embedded ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap: 7}}>
@@ -1077,7 +1180,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                     <Ionicons name={selectedNotificationIds.has(notification.id) ? 'checkbox' : 'square-outline'} size={23} color={selectedNotificationIds.has(notification.id) ? t.accent : t.muted} />
                   </Pressable>
                 ) : null}
-                <Pressable
+                {offline === false ? <Pressable
                   accessibilityRole="button"
                   accessibilityLabel={`Delete notification: ${notification.title}`}
                   disabled={deletingNotifications}
@@ -1085,9 +1188,9 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                   hitSlop={8}
                 >
                   <Ionicons name="trash-outline" size={20} color={deletingNotifications ? t.muted : t.bad} />
-                </Pressable>
+                </Pressable> : null}
               </View>
-              {notification.delivery_error ? (
+              {notification.delivery_error && offline !== true ? (
                 <Text style={{color: t.bad, fontSize: 11, marginTop: 6}}>Delivery failed: {notification.delivery_error}</Text>
               ) : null}
             </View>
@@ -1101,12 +1204,12 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                   <Text style={{color: t.muted, fontSize: 11}}>
                     {notification.source_type.replace('_', ' ')} · {formattedTime(Date.parse(notification.created_at))} · {notification.status}
                   </Text>
-                  {notification.delivery_error ? (
+                  {notification.delivery_error && offline !== true ? (
                     <Text style={{color: t.bad, fontSize: 11}}>Delivery failed: {notification.delivery_error}</Text>
                   ) : null}
                 </View>
               </View>
-              <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 7}}>
+              {offline === false ? <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 7}}>
                 {notification.data.path ? <ActionButton label="Open" secondary onPress={() => void openNotification(notification)} /> : null}
                 <ActionButton label="Delete" secondary onPress={() => confirmDeleteNotifications([notification.id])} disabled={deletingNotifications} />
                 {!notification.read_at && notification.status === 'active'
@@ -1119,10 +1222,10 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
                     <ActionButton label="Dismiss" secondary onPress={() => void updateNotification(notification, 'dismiss')} />
                   </>
                   : null}
-              </View>
+              </View> : null}
             </View>
           ))}
-          {embedded && notificationsToDisplay.length > NOTIFICATION_PREVIEW_COUNT && !showAllNotifications ? (
+          {embedded && offline === false && notificationsToDisplay.length > NOTIFICATION_PREVIEW_COUNT && !showAllNotifications ? (
             <Pressable
               accessibilityRole="button"
               disabled={loadingAllNotifications}

@@ -15,6 +15,7 @@ import {
 import {Ionicons} from '@expo/vector-icons';
 import Animated, {FadeInDown, FadeOutDown, useAnimatedStyle, useDerivedValue, withSpring} from 'react-native-reanimated';
 import {SafeAreaView} from 'react-native-safe-area-context';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {useLocalSearchParams, useRouter} from 'expo-router';
 import {Image as ExpoImage} from 'expo-image';
 import {useAuth} from '../../contexts/AppContext';
@@ -26,6 +27,8 @@ import {momentsApi} from '../../lib/momentsApi';
 import VoiceNotesPanel from '../../components/VoiceNotesPanel';
 import {requestMomentsWidgetRefresh} from '../../lib/momentsWidgetEvents';
 import {useAppUpdates} from '../../components/AppUpdateProvider';
+import {useNetworkStatus} from '../../components/NetworkStatusBanner';
+import {createOfflineId, enqueueOfflineCreate, hasPendingOfflineCreate, subscribeOfflineCreateSync} from '../../lib/offlineCreateQueue';
 
 type ChecklistItem = {id: string; text: string; checked: boolean};
 type Note = {
@@ -118,7 +121,7 @@ function NoteCard({
 }: {
   note: Note;
   onOpen: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }) {
   const t = useTheme();
   const doneCount = note.checklist?.filter(item => item.checked).length ?? 0;
@@ -135,17 +138,19 @@ function NoteCard({
         </Text>
         <View style={styles.noteActions}>
           {note.pinned ? <Ionicons name="pin" size={16} color={t.accent} /> : null}
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={`Delete ${note.title || 'Untitled note'}`}
-            hitSlop={8}
-            onPress={event => {
-              event.stopPropagation();
-              onDelete();
-            }}
-          >
-            <Ionicons name="trash-outline" size={18} color={t.muted} />
-          </Pressable>
+          {onDelete ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={`Delete ${note.title || 'Untitled note'}`}
+              hitSlop={8}
+              onPress={event => {
+                event.stopPropagation();
+                onDelete();
+              }}
+            >
+              <Ionicons name="trash-outline" size={18} color={t.muted} />
+            </Pressable>
+          ) : null}
         </View>
       </View>
       {note.content.trim() ? (
@@ -172,10 +177,13 @@ export default function NotesPage() {
   const {setReloadBlocker} = useAppUpdates();
   const router = useRouter();
   const {showMoments} = useLocalSearchParams<{showMoments?: string}>();
-  const {background} = useAuth();
+  const {background, session} = useAuth();
   const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const userId = workspaceOwnerId;
+  const authUserId = session?.user.id ?? null;
+  const offline = useNetworkStatus();
+  const notesCacheKey = authUserId && userId ? `smartroom-notes-v1:${authUserId}:${userId}` : null;
   const notesAllowed = canAccess('notes');
   const momentsAllowed = canAccess('moments');
   const [notes, setNotes] = useState<Note[]>([]);
@@ -184,6 +192,10 @@ export default function NotesPage() {
   const [momentPreviewRefreshVersion, setMomentPreviewRefreshVersion] = useState(0);
   const [momentsOpen, setMomentsOpen] = useState(false);
   const openMomentsGallery = useCallback(() => setMomentsOpen(true), []);
+  const handleMomentPosted = useCallback(() => {
+    setMomentPreviewRefreshVersion(version => version + 1);
+    requestMomentsWidgetRefresh();
+  }, []);
   const closeMomentsGallery = useCallback(() => {
     setMomentsOpen(false);
     if (showMoments === '1') router.setParams({showMoments: undefined});
@@ -199,6 +211,8 @@ export default function NotesPage() {
   const [loadError, setLoadError] = useState('');
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<Note | null>(null);
+  const [offlineEditableId, setOfflineEditableId] = useState<string | null>(null);
+  const [notesCacheLoadedKey, setNotesCacheLoadedKey] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
   const [editorVisible, setEditorVisible] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -226,6 +240,21 @@ export default function NotesPage() {
       setLoading(false);
       return;
     }
+    if (offline !== false) {
+      try {
+        const cached = notesCacheKey ? await AsyncStorage.getItem(notesCacheKey) : null;
+        const parsed: unknown = cached ? JSON.parse(cached) : [];
+        if (!Array.isArray(parsed)) throw new Error('Saved notes are invalid.');
+        setNotes(parsed as Note[]);
+        setNotesCacheLoadedKey(notesCacheKey);
+        setLoadError('');
+      } catch (error) {
+        setLoadError(offline === true ? '' : err(error));
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     try {
       const {data, error} = await supabase
         .from('notes')
@@ -236,12 +265,30 @@ export default function NotesPage() {
       if (error) throw error;
       setLoadError('');
       setNotes((data ?? []) as Note[]);
+      setNotesCacheLoadedKey(notesCacheKey);
     } catch (error) {
       setLoadError(err(error));
+      try {
+        const cached = notesCacheKey ? await AsyncStorage.getItem(notesCacheKey) : null;
+        if (cached) {
+          const parsed: unknown = JSON.parse(cached);
+          if (!Array.isArray(parsed)) throw new Error('Saved notes are invalid.');
+          setNotes(parsed as Note[]);
+          setNotesCacheLoadedKey(notesCacheKey);
+        }
+      } catch (cacheError) {
+        Alert.alert('Could not restore saved notes', err(cacheError));
+      }
     } finally {
       setLoading(false);
     }
-  }, [notesAllowed, userId]);
+  }, [notesAllowed, notesCacheKey, offline, userId]);
+
+  useEffect(() => {
+    if (!notesCacheKey || notesCacheLoadedKey !== notesCacheKey) return;
+    AsyncStorage.setItem(notesCacheKey, JSON.stringify(notes))
+      .catch(error => Alert.alert('Could not save notes for offline use', err(error)));
+  }, [notes, notesCacheKey, notesCacheLoadedKey]);
 
   const refreshMomentPreviewUrl = useCallback(async (preview: MomentPreview) => {
     if (!userId || momentPreviewRefreshLocksRef.current.has(preview.id)) return;
@@ -304,8 +351,44 @@ export default function NotesPage() {
     return () => clearTimeout(timeout);
   }, [loadNotes]);
 
+  useEffect(() => subscribeOfflineCreateSync(ownerId => {
+    if (ownerId === userId) void loadNotes();
+  }), [loadNotes, userId]);
+
   const persistDraft = useCallback((noteId: string, snapshot: Draft, revision: number) => {
     const operation = saveQueueRef.current.catch(() => undefined).then(async () => {
+      if (!userId || !authUserId) throw new Error('A signed-in workspace is required to save this note.');
+      const isQueued = await hasPendingOfflineCreate(authUserId, userId, 'note', noteId);
+      if (offline !== false && !isQueued) {
+        throw new Error('Existing notes can only be changed while online.');
+      }
+      if (offline !== false || isQueued) {
+        const note = selected?.id === noteId ? selected : notes.find(item => item.id === noteId);
+        if (!note) throw new Error('The offline note could not be found.');
+        const saved: Note = {
+          ...note,
+          ...snapshot,
+          updated_at: new Date().toISOString(),
+        };
+        await enqueueOfflineCreate(authUserId, userId, 'note', {
+          id: saved.id,
+          owner_id: saved.owner_id,
+          title: saved.title,
+          content: saved.content,
+          pinned: saved.pinned,
+          checklist: saved.checklist,
+          updated_at: saved.updated_at,
+        });
+        setNotes(current => [saved, ...current.filter(note => note.id !== saved.id)]
+          .sort((a, b) => Number(b.pinned) - Number(a.pinned)
+            || Date.parse(b.updated_at) - Date.parse(a.updated_at)));
+        if (activeNoteIdRef.current === noteId && revisionRef.current === revision) {
+          setSelected(saved);
+          setDirty(false);
+          setSaveStatus('saved');
+        }
+        return;
+      }
       const {data, error} = await supabase.from('notes')
         .update(snapshot)
         .eq('id', noteId)
@@ -325,7 +408,7 @@ export default function NotesPage() {
     });
     saveQueueRef.current = operation;
     return operation;
-  }, [userId]);
+  }, [authUserId, offline, notes, selected, userId]);
 
   useEffect(() => {
     if (!selected || !dirty || !userId) return;
@@ -343,6 +426,10 @@ export default function NotesPage() {
   }, [draft, dirty, persistDraft, saveAttempt, selected, userId]);
 
   const changeDraft = (changes: Partial<Draft>) => {
+    if (offline !== false && selected?.id !== offlineEditableId) {
+      Alert.alert('Offline', 'Existing notes are read-only while offline. You can still edit notes created offline.');
+      return;
+    }
     revisionRef.current += 1;
     setSaveStatus('saving');
     setDirty(true);
@@ -351,10 +438,24 @@ export default function NotesPage() {
     setDraft(next);
   };
 
-  const openNote = (note: Note) => {
+  const openNote = async (note: Note) => {
+    let queued = false;
+    try {
+      queued = offline !== false && authUserId && userId
+        ? await hasPendingOfflineCreate(authUserId, userId, 'note', note.id)
+        : false;
+    } catch (error) {
+      Alert.alert('Could not open note', err(error));
+      return;
+    }
+    if (offline !== false && !queued) {
+      Alert.alert('Offline', 'Existing notes are read-only while offline. You can still add a new note.');
+      return;
+    }
     const nextDraft = draftFromNote(note);
     revisionRef.current += 1;
     activeNoteIdRef.current = note.id;
+    setOfflineEditableId(queued ? note.id : null);
     draftRef.current = nextDraft;
     setSelected(note);
     setDraft(nextDraft);
@@ -365,6 +466,39 @@ export default function NotesPage() {
 
   const createNote = async () => {
     if (!userId) return;
+    if (offline !== false) {
+      if (!authUserId || !notesCacheKey) {
+        Alert.alert('Could not create note', 'A signed-in workspace is required to save notes offline.');
+        return;
+      }
+      const now = new Date().toISOString();
+      const note: Note = {
+        id: createOfflineId(),
+        owner_id: userId,
+        title: 'Untitled note',
+        content: '',
+        pinned: false,
+        checklist: [],
+        created_at: now,
+        updated_at: now,
+      };
+      try {
+        await enqueueOfflineCreate(authUserId, userId, 'note', {
+          id: note.id,
+          owner_id: note.owner_id,
+          title: note.title,
+          content: note.content,
+          pinned: note.pinned,
+          checklist: note.checklist,
+          updated_at: note.updated_at,
+        });
+        setNotes(current => [note, ...current]);
+        openNote(note);
+      } catch (error) {
+        Alert.alert('Could not create note', err(error));
+      }
+      return;
+    }
     try {
       const {data, error} = await supabase
         .from('notes')
@@ -401,6 +535,10 @@ export default function NotesPage() {
   };
 
   const deleteNote = (note: Note) => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Deleting notes is only available while online.');
+      return;
+    }
     Alert.alert('Delete note?', 'This note will be permanently deleted.', [
       {text: 'Cancel', style: 'cancel'},
       {
@@ -466,7 +604,7 @@ export default function NotesPage() {
             }} /> : null}
           </View>
         </View>
-        {momentPreviewError ? <Text style={{color: t.bad, fontSize: 12, marginBottom: 8}}>{momentPreviewError}</Text> : null}
+        {momentPreviewError && offline !== true ? <Text style={{color: t.bad, fontSize: 12, marginBottom: 8}}>{momentPreviewError}</Text> : null}
 
         <View style={[styles.searchBox, {backgroundColor: t.soft, borderColor: t.line}]}>
           <Ionicons name="search" size={19} color={t.muted} />
@@ -482,7 +620,7 @@ export default function NotesPage() {
           {search ? <Pressable accessibilityLabel="Clear search" onPress={() => setSearch('')}><Ionicons name="close-circle" size={18} color={t.muted} /></Pressable> : null}
         </View>
 
-        {loadError ? (
+        {loadError && offline !== true ? (
           <View style={[styles.messageCard, {backgroundColor: t.card, borderColor: t.line}]}>
             <Text style={{color: t.bad}}>Could not load notes: {loadError}</Text>
             <Pressable onPress={() => {setLoading(true); setLoadError(''); void loadNotes();}}><Text style={{color: t.accent, fontWeight: '700'}}>Try again</Text></Pressable>
@@ -507,7 +645,7 @@ export default function NotesPage() {
             </View>
           ) : null}
           {!loading ? visibleNotes.map(note => (
-            <NoteCard key={note.id} note={note} onOpen={() => openNote(note)} onDelete={() => deleteNote(note)} />
+            <NoteCard key={note.id} note={note} onOpen={() => void openNote(note)} onDelete={offline === false ? () => deleteNote(note) : undefined} />
           )) : null}
         </ScrollView>
       </View>
@@ -517,10 +655,7 @@ export default function NotesPage() {
         galleryVisible={(momentsOpen || showMoments === '1') && momentsAllowed}
         onCloseGallery={closeMomentsGallery}
         onOpenGallery={openMomentsGallery}
-        onMomentPosted={() => {
-          setMomentPreviewRefreshVersion(version => version + 1);
-          requestMomentsWidgetRefresh();
-        }}
+        onMomentPosted={handleMomentPosted}
         cameraTrigger={cameraTrigger}
       />
 
@@ -607,7 +742,7 @@ export default function NotesPage() {
                 <Ionicons name="close" size={25} color={t.text} />
               </Pressable>
               <Text style={[styles.saveLabel, {color: saveStatus === 'error' ? t.bad : t.muted}]}>
-                {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Autosave on'}
+                {saveStatus === 'saving' ? 'Saving…' : saveStatus === 'saved' && offlineEditableId === selected?.id && offline !== false ? 'Saved on device · syncs online' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Save failed' : 'Autosave on'}
               </Text>
               {saveStatus === 'error' ? (
                 <Pressable onPress={() => setSaveAttempt(value => value + 1)}><Text style={{color: t.accent, fontWeight: '700'}}>Retry</Text></Pressable>
@@ -672,9 +807,9 @@ export default function NotesPage() {
               {selected?.updated_at ? (
                 <>
                   <Text style={[styles.footerText, {color: t.muted}]}>Updated {new Date(selected.updated_at).toLocaleString()}</Text>
-                  <Pressable accessibilityRole="button" onPress={() => deleteNote(selected)}>
+                  {offline === false ? <Pressable accessibilityRole="button" onPress={() => deleteNote(selected)}>
                     <Text style={{color: t.bad, fontWeight: '600'}}>Delete note</Text>
-                  </Pressable>
+                  </Pressable> : null}
                 </>
               ) : null}
             </View>
