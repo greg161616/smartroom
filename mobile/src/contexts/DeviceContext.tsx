@@ -9,6 +9,7 @@ import {isDeviceOnline,nextDeadline,SECTIONS,type RefreshSection} from '../lib/l
 import {err} from '../components/ui';
 import {useAuth} from './AppContext';
 import {useWorkspace} from './WorkspaceContext';
+import {useAppUpdates} from '../components/AppUpdateProvider';
 let channelSequence=0;
 export type Mutate=(fn:()=>Promise<unknown>,sections?:readonly RefreshSection[])=>Promise<void>;
 
@@ -25,6 +26,7 @@ function isCachedSnapshot(value:unknown):value is Snapshot{
 }
 
 function useController(){
+ const {setReloadBlocker}=useAppUpdates();
  const {session}=useAuth();
  const {workspaceOwnerId,isWorkspaceOwner,canAccess}=useWorkspace();
  const userId=session?.user.id;
@@ -33,6 +35,10 @@ function useController(){
  const [data,setData]=useState<Snapshot|null>(null);
  const [live,setLive]=useState<LiveState>({connection:'connecting',error:'',loading:true});
  const [busy,setBusy]=useState(false),[now,setNow]=useState(Date.now);
+ useEffect(()=>{
+  setReloadBlocker('device-mutation',busy);
+  return()=>setReloadBlocker('device-mutation',false);
+ },[busy,setReloadBlocker]);
  const dataRef=useRef<Snapshot|null>(null),runtime=useRef<ReturnType<typeof createLiveSync>|null>(null),write=useRef(false);
  const cacheKey=userId&&workspaceOwnerId?`smartroom-device-snapshot-v1:${userId}:${workspaceOwnerId}`:null;
  useEffect(()=>{

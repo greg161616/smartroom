@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   FlatList,
+  KeyboardAvoidingView,
   Modal,
   NativeScrollEvent,
   NativeSyntheticEvent,
@@ -29,6 +30,7 @@ import {useTheme, err} from './ui';
 import MomentSocial, {MOMENT_REACTIONS, type MomentReactionSummary, type ReactionKey, toggleMomentReaction} from './MomentSocial';
 import {supabase} from '../lib/supabase';
 import {momentsApi, uploadMomentImage} from '../lib/momentsApi';
+import {useAppUpdates} from './AppUpdateProvider';
 import {
   discardComposerImage,
   loadPendingMoments,
@@ -585,8 +587,6 @@ function MomentReactionPressable({
   onReactionEnd: (index: number, canceled: boolean) => void;
   children: React.ReactNode;
 }) {
-  const longPressHandled = useRef(false);
-  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const gesture = useReactionHoldGesture({
     enabled: item.status === 'uploaded',
     screenWidth,
@@ -594,44 +594,40 @@ function MomentReactionPressable({
     leftInset,
     topInset,
     onStart: (x, y) => {
-      longPressHandled.current = true;
       onReactionStart(item, x, y);
     },
     onHover: onReactionHover,
-    onEnd: (index, canceled) => {
-      onReactionEnd(index, canceled);
-      if (resetTimer.current) clearTimeout(resetTimer.current);
-      resetTimer.current = setTimeout(() => {
-        longPressHandled.current = false;
-        resetTimer.current = null;
-      }, 900);
+    onEnd: onReactionEnd,
+  });
+  const tap = useTapGesture({
+    enabled: true,
+    requireToFail: [gesture],
+    maxDistance: 8,
+    onActivate: () => {
+      'worklet';
+      scheduleOnRN(onPress);
     },
   });
-  useEffect(() => () => {
-    if (resetTimer.current) clearTimeout(resetTimer.current);
-  }, []);
+  const combinedGesture = useSimultaneousGestures(gesture, tap);
 
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
-      accessibilityHint={item.status === 'uploaded' ? 'Hold the photo, then drag to a reaction' : undefined}
-      onPress={() => {
-        if (longPressHandled.current) {
-          longPressHandled.current = false;
-          if (resetTimer.current) clearTimeout(resetTimer.current);
-          return;
-        }
-        onPress();
-      }}
-      style={size
-        ? {width: size, height: size}
-        : {width: screenWidth, flex: 1, alignItems: 'center', justifyContent: 'center'}}
-    >
-      <GestureDetector gesture={gesture}>
-        <View style={size ? {width: size, height: size} : undefined}>{children}</View>
-      </GestureDetector>
-    </Pressable>
+    <GestureDetector gesture={combinedGesture}>
+      <View
+        accessible
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        accessibilityHint={item.status === 'uploaded' ? 'Hold the photo, then drag to a reaction' : undefined}
+        accessibilityActions={[{name: 'activate', label: accessibilityLabel}]}
+        onAccessibilityAction={({nativeEvent}) => {
+          if (nativeEvent.actionName === 'activate') onPress();
+        }}
+        style={size
+          ? {width: size, height: size}
+          : {width: screenWidth, flex: 1, alignItems: 'center', justifyContent: 'center'}}
+      >
+        {children}
+      </View>
+    </GestureDetector>
   );
 }
 
@@ -648,6 +644,7 @@ export default function MomentsTab({
   onMomentPosted: () => void;
   cameraTrigger?: number;
 }) {
+  const {setReloadBlocker} = useAppUpdates();
   const t = useTheme();
   const {background, session} = useAuth();
   const {workspaceOwnerId, canAccess} = useWorkspace();
@@ -699,6 +696,7 @@ export default function MomentsTab({
   const pendingAdvanceFrom = useRef<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<GalleryMoment | null>(null);
   const [busyAction, setBusyAction] = useState('');
+  const [uploadingCount, setUploadingCount] = useState(0);
   const loadingRef = useRef(false);
   const cameraRef = useRef<CameraView>(null);
   const captureFlightTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -796,6 +794,7 @@ export default function MomentsTab({
     }
     const generation = generationRef.current;
     uploadLocksRef.current.add(item.id);
+    setUploadingCount(uploadLocksRef.current.size);
     updatePending(item.id, {status: 'uploading', progress: 0, error: undefined});
     try {
       const upload = await momentsApi<UploadUrlResult>('/api/moments/upload-url', {
@@ -853,8 +852,14 @@ export default function MomentsTab({
       }
     } finally {
       uploadLocksRef.current.delete(item.id);
+      setUploadingCount(uploadLocksRef.current.size);
     }
   }, [momentsAllowed, onMomentPosted, updatePending, userId, viewerId]);
+
+  useEffect(() => {
+    setReloadBlocker('moments-upload', takingPhoto || capturing || uploadingCount > 0);
+    return () => setReloadBlocker('moments-upload', false);
+  }, [capturing, setReloadBlocker, takingPhoto, uploadingCount]);
 
   const loadPage = useCallback(async (reset = false) => {
     if (!userId || !momentsAllowed) return;
@@ -1796,6 +1801,11 @@ export default function MomentsTab({
             ) : null}
           </SafeAreaView>
         ) : (
+          <KeyboardAvoidingView
+            style={styles.viewerScreen}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            keyboardVerticalOffset={0}
+          >
           <SafeAreaView edges={showingPeek ? ['top', 'bottom'] : []} style={styles.viewerScreen}>
             <View style={styles.viewerContent}>
               {showingPeek ? viewerIndex !== null && (
@@ -1936,6 +1946,7 @@ export default function MomentsTab({
                 top={reactionPickerPosition.top} hoveredIndex={hoveredReactionIndex} />
             </View>
           </SafeAreaView>
+          </KeyboardAvoidingView>
         )}
       </Modal>
 

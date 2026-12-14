@@ -1,4 +1,5 @@
 import {createClient} from 'npm:@supabase/supabase-js@2';
+import {readAndroidApkMetadata} from '../_shared/apkManifest.ts';
 import {createPresignedUrl} from '../_shared/momentR2.ts';
 
 const WEBHOOK_BODY_LIMIT = 64 * 1024;
@@ -15,6 +16,7 @@ type EASBuildWebhook = {
     appIdentifier?: unknown;
     appVersion?: unknown;
     appBuildVersion?: unknown;
+    runtimeVersion?: unknown;
     buildProfile?: unknown;
     channel?: unknown;
     distribution?: unknown;
@@ -155,6 +157,28 @@ Deno.serve(async request => {
     return jsonResponse({error: 'Downloaded artifact is not a valid APK file.'}, 422);
   }
 
+  let actualApk: Awaited<ReturnType<typeof readAndroidApkMetadata>>;
+  try {
+    actualApk = await readAndroidApkMetadata(apk);
+  } catch (manifestError) {
+    return jsonResponse({
+      error: manifestError instanceof Error ? manifestError.message : 'APK manifest validation failed.',
+    }, 422);
+  }
+  if (
+    actualApk.packageName !== 'com.smartroom.iot'
+    || actualApk.versionName !== appVersion
+    || actualApk.versionCode !== buildNumber
+  ) {
+    return jsonResponse({error: 'APK manifest does not match the successful EAS build metadata.'}, 422);
+  }
+  const runtimeVersion = typeof metadata.runtimeVersion === 'string' && metadata.runtimeVersion.trim()
+    ? metadata.runtimeVersion.trim()
+    : appVersion;
+  const checksum = await crypto.subtle.digest('SHA-256', apk);
+  const sha256 = Array.from(new Uint8Array(checksum), value => value.toString(16).padStart(2, '0')).join('');
+  const publishedAt = new Date().toISOString();
+
   const storagePath = `app-releases/${buildId}.apk`;
   const uploadUrl = await createPresignedUrl({
     method: 'PUT',
@@ -174,10 +198,20 @@ Deno.serve(async request => {
     eas_build_id: buildId,
     platform: 'android',
     channel: 'production',
-    app_version: appVersion,
-    build_number: buildNumber,
+    app_version: actualApk.versionName,
+    build_number: actualApk.versionCode,
     storage_path: storagePath,
     release_notes: releaseNotes,
+    version_name: actualApk.versionName,
+    version_code: actualApk.versionCode,
+    runtime_version: runtimeVersion,
+    apk_path: storagePath,
+    apk_size: apk.byteLength,
+    sha256,
+    min_sdk_version: actualApk.minSdkVersion,
+    is_mandatory: false,
+    is_published: true,
+    published_at: publishedAt,
   });
   if (insertError?.code === '23505') {
     return jsonResponse({ignored: true, reason: 'Build number was already published.'}, 202);

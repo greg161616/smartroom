@@ -73,6 +73,21 @@ npx eas-cli@latest update --channel production --message "Describe the update"
 
 Building a new native APK/AAB does not itself publish an OTA update. Native dependency, permission, or runtime changes still require a new build and user installation; OTA cannot replace the native binary. EAS Update checks run only while the app is open or resumed, so they cannot install an update while the app is fully closed. Expo Go and development mode do not support this update flow.
 
+## Moments home-screen widget
+
+The native Moments widget is a compact 2x2 tile (iOS `systemSmall`) with the two latest Moments from the selected workspace displayed as a tilted, overlapping photo pile. It uses the same workspace owner and Moments permission as Notes; cached thumbnails are stored in the platform widget-shared app storage and do not contain auth tokens or signed URLs. The app refreshes the widget on launch, when returning to the foreground, and after posting a Moment. iOS WidgetKit and Android launchers may defer rendering updates. If access is revoked while SmartRoom is closed, cached content is cleared the next time the app resumes and refreshes permissions.
+
+The widget requires native builds; it is not available in Expo Go. From `mobile`, build with the configured EAS profiles:
+
+```powershell
+npx eas-cli@latest build --platform android --profile smartroom-apk
+npx eas-cli@latest build --platform ios --profile smartroom-ios
+```
+
+Install the resulting builds, then add **Moments** from the device's home-screen widget picker. Tapping the widget opens Notes and the Moments viewer. Changes to the native widget module require installing a new build; they cannot be delivered by an OTA update alone.
+
+On Android, **Settings → Account → App updates → Check for updates** checks whether a newer production APK is published. The **Update** download/install action appears only when a release with a higher `versionCode` is registered in `app_releases`. Publish APKs through the `smartroom-apk` production EAS profile and configure the `eas-build-release` EAS webhook as described in the repository's [native APK release setup](../README.md#native-apk-update-notifications). The Android app must already contain the native updater; older installs need a compatible OTA update or a newer APK first. iOS native app updates are distributed through TestFlight/App Store, not this APK updater.
+
 ## Voice note permissions
 
 AI Voice Notes requests microphone access when recording starts. The app uses Expo's `expo-audio`, which is available in Expo Go for foreground recording and playback. Background recording settings in the config plugin apply only to a custom native build, not Expo Go. Web browsers request microphone access through the browser.

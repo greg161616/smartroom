@@ -5,6 +5,10 @@
       "developmentClient": false,
       "environment": "production",
       "channel": "production",
+      "autoIncrement": true,
+      "env": {
+        "SMARTROOM_ENABLE_APK_INSTALLER": "1"
+      },
       "android": {
         "buildType": "apk"
       }
@@ -17,6 +21,12 @@
       "android": {
         "buildType": "app-bundle"
       }
+    },
+    "smartroom-ios": {
+      "distribution": "store",
+      "developmentClient": false,
+      "environment": "production",
+      "channel": "production"
     }
   },
   "cli": {

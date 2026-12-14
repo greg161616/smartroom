@@ -2,7 +2,7 @@
   "expo": {
     "name": "SmartRoom",
     "slug": "smartroom-iot",
-    "version": "1.0.1",
+    "version": "1.0.4",
     "runtimeVersion": {
       "policy": "appVersion"
     },
@@ -17,7 +17,8 @@
     "scheme": "mobile",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "bundleIdentifier": "com.smartroom.iot"
+      "bundleIdentifier": "com.smartroom.iot",
+      "buildNumber": "4"
     },
     "android": {
       "adaptiveIcon": {
@@ -27,7 +28,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.smartroom.iot",
-      "versionCode": 2,
+      "versionCode": 7,
       "allowBackup": false
     },
     "web": {
@@ -79,7 +80,35 @@
       "expo-notifications",
       "expo-updates",
       "expo-status-bar",
-      "expo-sharing"
+      "expo-sharing",
+      [
+        "expo-widgets",
+        {
+          "groupIdentifier": "group.com.smartroom.iot",
+          "enableAndroid": true,
+          "widgets": [
+            {
+              "name": "MomentsWidget",
+              "displayName": "Moments",
+              "description": "See your two latest shared Moments.",
+              "ios": {
+                "supportedFamilies": [
+                  "systemSmall"
+                ],
+                "initialLayout": "src/widgets/MomentsWidget.ios.tsx"
+              },
+              "android": {
+                "minWidth": 110,
+                "minHeight": 110,
+                "targetCellWidth": 2,
+                "targetCellHeight": 2,
+                "resizeMode": "none",
+                "initialLayout": "src/widgets/MomentsWidget.android.tsx"
+              }
+            }
+          ]
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,

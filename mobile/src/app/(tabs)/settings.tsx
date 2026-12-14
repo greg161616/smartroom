@@ -72,11 +72,21 @@ export default function Settings() {
   const iotAllowed = canAccess('iot');
   const {session, isDark, theme, background, setBackground, clockMode, clockModeReady, setClockMode} = useAuth();
   const {
-    error: updateError,
+    installedVersion,
+    installedBuild,
+    otaStatus,
+    otaError,
     nativeRelease,
     nativeReleaseError,
-    downloadingNativeRelease,
+    checkingNativeRelease,
+    checkForNativeRelease,
+    nativeDownloadStatus,
+    nativeDownloadProgress,
+    nativeDownloadError,
+    autoDownloadEnabled,
+    setAutoDownloadEnabled,
     downloadNativeRelease,
+    installNativeRelease,
   } = useAppUpdates();
   const [notifStatus, setNotifStatus] = useState<string>('unknown');
   const [photoStatus, setPhotoStatus] = useState<string>('unknown');
@@ -211,32 +221,75 @@ export default function Settings() {
     <Screen title={pageTitle} header={header}>
       {settingsPage === 'account' ? (
         <>
+      <Card>
+        <Txt>Application updates</Txt>
+        <Txt muted>Installed version {installedVersion} · build {installedBuild}</Txt>
+        <Txt muted>
+          OTA updates: {otaStatus === 'current'
+            ? 'up to date'
+            : otaStatus === 'checking'
+              ? 'checking'
+              : otaStatus === 'downloading'
+                ? 'downloading; will apply when safe'
+                : otaStatus === 'waiting'
+                  ? 'downloaded; waiting for a safe time to restart'
+                  : otaStatus === 'disabled'
+                    ? 'unavailable in this build'
+                    : 'temporarily unavailable; will retry automatically'}
+        </Txt>
+        <Txt muted>Compatible OTA updates download automatically and apply when it is safe to restart.</Txt>
+        {otaError ? <Txt muted color={t.bad}>{otaError}</Txt> : null}
+      </Card>
       {nativeRelease ? (
         <Card>
-          <View style={styles.row}>
-            <View style={{flex: 1, gap: 4}}>
-              <Txt>Android update available</Txt>
-              <Txt muted>
-                Version {nativeRelease.app_version} · build {nativeRelease.build_number} is ready to download.
-              </Txt>
-              {nativeRelease.release_notes ? <Txt muted>{nativeRelease.release_notes}</Txt> : null}
+          <View style={{gap: 8}}>
+            <Txt>{nativeRelease.is_mandatory ? 'Required Android update' : 'Android update available'}</Txt>
+            <Txt muted>
+              Version {nativeRelease.version_name} · build {nativeRelease.version_code}
+            </Txt>
+            <Txt muted>
+              Released {new Date(nativeRelease.created_at).toLocaleDateString()} · {(nativeRelease.apk_size / (1024 * 1024)).toFixed(1)} MB
+            </Txt>
+            {nativeRelease.release_notes ? <Txt muted>{nativeRelease.release_notes}</Txt> : null}
+            <View style={styles.row}>
+              <Txt>Download automatically</Txt>
+              <Switch
+                value={autoDownloadEnabled}
+                onValueChange={enabled => void setAutoDownloadEnabled(enabled)}
+                trackColor={{false: t.line, true: t.accent}}
+              />
             </View>
-            <Button
-              label={downloadingNativeRelease ? 'Opening…' : 'Update'}
-              disabled={downloadingNativeRelease}
-              onPress={() => void downloadNativeRelease()}
-            />
+            {nativeDownloadStatus === 'downloading' ? (
+              <>
+                <Txt muted>Downloading APK… {Math.round(nativeDownloadProgress * 100)}%</Txt>
+                <View style={{height: 6, backgroundColor: t.line, borderRadius: 3, overflow: 'hidden'}}>
+                  <View style={{height: 6, width: `${Math.min(100, nativeDownloadProgress * 100)}%`, backgroundColor: t.accent}} />
+                </View>
+              </>
+            ) : null}
+            {nativeDownloadStatus === 'ready' ? (
+              <Button label="Install update" onPress={() => void installNativeRelease()} />
+            ) : nativeDownloadStatus === 'error' ? (
+              <Button label="Retry download" onPress={() => void downloadNativeRelease()} />
+            ) : nativeDownloadStatus === 'idle' ? (
+              <Button label="Download update" onPress={() => void downloadNativeRelease()} />
+            ) : null}
+            {nativeReleaseError ? <Txt muted color={t.bad}>{nativeReleaseError}</Txt> : null}
+            {nativeDownloadError ? <Txt muted color={t.bad}>{nativeDownloadError}</Txt> : null}
           </View>
-          {nativeReleaseError ? <Text style={{color: t.bad, fontSize: 12}}>{nativeReleaseError}</Text> : null}
-        </Card>
-      ) : nativeReleaseError ? (
-        <Card>
-          <Txt muted>{nativeReleaseError}</Txt>
         </Card>
       ) : null}
-      {updateError ? (
+      {Platform.OS === 'android' && !nativeRelease && nativeReleaseError ? (
         <Card>
-          <Txt muted>{updateError}</Txt>
+          <View style={{gap: 10}}>
+            <Txt muted color={t.bad}>{nativeReleaseError}</Txt>
+            <Button
+              label={checkingNativeRelease ? 'Checking…' : 'Retry check'}
+              disabled={checkingNativeRelease}
+              secondary
+              onPress={() => void checkForNativeRelease()}
+            />
+          </View>
         </Card>
       ) : null}
         </>

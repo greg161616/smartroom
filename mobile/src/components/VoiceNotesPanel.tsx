@@ -20,6 +20,7 @@ import Slider from '@react-native-community/slider';
 import {AudioQuality, IOSOutputFormat, setAudioModeAsync, requestRecordingPermissionsAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, useAudioRecorderState, type RecordingOptions} from 'expo-audio';
 import {uuid} from 'expo';
 import {err, useTheme} from './ui';
+import {useAppUpdates} from './AppUpdateProvider';
 import {supabase} from '../lib/supabase';
 import {
   getSignedVoiceAudio,
@@ -121,6 +122,7 @@ function Waveform({values, color, inactiveColor}: {values: number[]; color: stri
 
 export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
   const t = useTheme();
+  const {setReloadBlocker} = useAppUpdates();
   const recorder = useAudioRecorder(RECORDING_OPTIONS);
   const recorderState = useAudioRecorderState(recorder, 180);
   const player = useAudioPlayer(null, {updateInterval: 250});
@@ -144,6 +146,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
   const [calendarTask, setCalendarTask] = useState<CalendarDraft | null>(null);
   const [calendarReminder, setCalendarReminder] = useState(false);
   const [savingCalendar, setSavingCalendar] = useState(false);
+  const [syncingCount, setSyncingCount] = useState(0);
   const syncing = useRef(new Set<string>());
   const activePlayerId = useRef<string | null>(null);
   const mounted = useRef(true);
@@ -170,6 +173,7 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
   const syncOne = useCallback(async (initialItem: PendingVoiceNote) => {
     if (syncing.current.has(initialItem.id) || !initialItem.localUri) return;
     syncing.current.add(initialItem.id);
+    setSyncingCount(syncing.current.size);
     let item: PendingVoiceNote = {...initialItem, status: 'uploading', error: undefined};
     replacePending(item);
     try {
@@ -299,8 +303,17 @@ export default function VoiceNotesPanel({userId, recordTrigger = 0}: Props) {
       }
     } finally {
       syncing.current.delete(initialItem.id);
+      setSyncingCount(syncing.current.size);
     }
   }, [refreshRecords, replacePending, upsertRecord, userId]);
+
+  useEffect(() => {
+    setReloadBlocker(
+      'voice-notes',
+      recordingState !== 'idle' || working || syncingCount > 0 || savingEdit || regenerating || savingCalendar,
+    );
+    return () => setReloadBlocker('voice-notes', false);
+  }, [recordingState, working, syncingCount, savingEdit, regenerating, savingCalendar, setReloadBlocker]);
 
   const retryQueue = useCallback(() => {
     if (!online) return;

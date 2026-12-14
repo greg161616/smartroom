@@ -24,6 +24,8 @@ import {contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import MomentsTab from '../../components/MomentsTab';
 import {momentsApi} from '../../lib/momentsApi';
 import VoiceNotesPanel from '../../components/VoiceNotesPanel';
+import {requestMomentsWidgetRefresh} from '../../lib/momentsWidgetEvents';
+import {useAppUpdates} from '../../components/AppUpdateProvider';
 
 type ChecklistItem = {id: string; text: string; checked: boolean};
 type Note = {
@@ -167,6 +169,7 @@ function NoteCard({
 
 export default function NotesPage() {
   const t = useTheme();
+  const {setReloadBlocker} = useAppUpdates();
   const router = useRouter();
   const {showMoments} = useLocalSearchParams<{showMoments?: string}>();
   const {background} = useAuth();
@@ -206,6 +209,11 @@ export default function NotesPage() {
   const draftRef = useRef<Draft>(emptyDraft);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const momentPreviewRefreshLocksRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    setReloadBlocker('notes-editor', editorVisible && (dirty || saveStatus === 'saving'));
+    return () => setReloadBlocker('notes-editor', false);
+  }, [dirty, editorVisible, saveStatus, setReloadBlocker]);
 
   useEffect(() => () => {
     activeNoteIdRef.current = null;
@@ -509,7 +517,10 @@ export default function NotesPage() {
         galleryVisible={(momentsOpen || showMoments === '1') && momentsAllowed}
         onCloseGallery={closeMomentsGallery}
         onOpenGallery={openMomentsGallery}
-        onMomentPosted={() => setMomentPreviewRefreshVersion(version => version + 1)}
+        onMomentPosted={() => {
+          setMomentPreviewRefreshVersion(version => version + 1);
+          requestMomentsWidgetRefresh();
+        }}
         cameraTrigger={cameraTrigger}
       />
 
