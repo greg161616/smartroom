@@ -1,5 +1,5 @@
 import {Box, Image, Text} from '@expo/ui/jetpack-compose';
-import {align, background, clip, fillMaxSize, openURL, paddingAll, Shapes} from '@expo/ui/jetpack-compose/modifiers';
+import {align, background, cornerRadius, fillMaxSize, openURL, paddingAll} from '@expo/ui/jetpack-compose/modifiers';
 import {createWidget} from 'expo-widgets';
 import type {MomentsWidgetProps} from './momentsWidgetTypes';
 import {EMPTY_MOMENTS_WIDGET} from './momentsWidgetTypes';
@@ -10,7 +10,7 @@ const MomentsWidgetLayout = (props: MomentsWidgetProps) => {
   return (
     <Box modifiers={[
       fillMaxSize(),
-      clip(Shapes.RoundedCorner(22)),
+      cornerRadius(22),
       background('#000000'),
       openURL(props.deepLink),
     ]}>

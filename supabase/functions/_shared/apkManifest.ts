@@ -2,6 +2,8 @@ const ZIP_END_OF_CENTRAL_DIRECTORY = 0x06054b50;
 const ZIP_CENTRAL_DIRECTORY_ENTRY = 0x02014b50;
 const ZIP_LOCAL_FILE_HEADER = 0x04034b50;
 const NO_STRING = 0xffffffff;
+const MAX_MANIFEST_SIZE = 4 * 1024 * 1024;
+const MAX_CENTRAL_DIRECTORY_SIZE = 16 * 1024 * 1024;
 
 export type AndroidApkMetadata = {
   packageName: string;
@@ -54,23 +56,32 @@ async function extractManifest(apk: Uint8Array) {
       const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
       const compressed = apk.subarray(dataOffset, dataOffset + compressedSize);
       if (compressed.byteLength !== compressedSize) throw new Error('APK manifest is truncated.');
-      let manifest: Uint8Array;
-      if (method === 0) {
-        manifest = compressed;
-      } else if (method === 8) {
-        const stream = new Blob([compressed])
-          .stream()
-          .pipeThrough(new DecompressionStream('deflate-raw'));
-        manifest = new Uint8Array(await new Response(stream).arrayBuffer());
-      } else {
-        throw new Error('APK manifest uses an unsupported compression method.');
-      }
-      if (manifest.byteLength !== uncompressedSize) throw new Error('APK manifest integrity check failed.');
-      return manifest;
+      return decodeManifestEntry(compressed, method, uncompressedSize);
     }
     entryOffset += 46 + nameLength + extraLength + commentLength;
   }
   throw new Error('APK does not contain AndroidManifest.xml.');
+}
+
+async function decodeManifestEntry(compressed: Uint8Array, method: number, uncompressedSize: number) {
+  if (uncompressedSize > MAX_MANIFEST_SIZE || compressed.byteLength > MAX_MANIFEST_SIZE) {
+    throw new Error('APK manifest exceeds the supported size limit.');
+  }
+  let manifest: Uint8Array;
+  if (method === 0) {
+    manifest = compressed;
+  } else if (method === 8) {
+    const compressedCopy = new Uint8Array(new ArrayBuffer(compressed.byteLength));
+    compressedCopy.set(compressed);
+    const stream = new Blob([compressedCopy.buffer])
+      .stream()
+      .pipeThrough(new DecompressionStream('deflate-raw'));
+    manifest = new Uint8Array(await new Response(stream).arrayBuffer());
+  } else {
+    throw new Error('APK manifest uses an unsupported compression method.');
+  }
+  if (manifest.byteLength !== uncompressedSize) throw new Error('APK manifest integrity check failed.');
+  return manifest;
 }
 
 function parseStringPool(bytes: Uint8Array, view: DataView, offset: number, size: number) {
@@ -109,8 +120,7 @@ function parseStringPool(bytes: Uint8Array, view: DataView, offset: number, size
   return strings;
 }
 
-export async function readAndroidApkMetadata(apk: Uint8Array): Promise<AndroidApkMetadata> {
-  const manifest = await extractManifest(apk);
+function parseAndroidManifest(manifest: Uint8Array): AndroidApkMetadata {
   const bytes = new Uint8Array(manifest.buffer, manifest.byteOffset, manifest.byteLength);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.byteLength < 8 || u16(view, 0) !== 0x0003 || u32(view, 4) !== bytes.byteLength) {
@@ -174,4 +184,104 @@ export async function readAndroidApkMetadata(apk: Uint8Array): Promise<AndroidAp
     throw new Error('APK manifest is missing valid package or version metadata.');
   }
   return {packageName, versionName, versionCode, minSdkVersion};
+}
+
+export async function readAndroidApkMetadata(apk: Uint8Array): Promise<AndroidApkMetadata> {
+  return parseAndroidManifest(await extractManifest(apk));
+}
+
+export async function readAndroidApkMetadataFromRanges(
+  fileSize: number,
+  readRange: (start: number, end: number) => Promise<Uint8Array>,
+): Promise<AndroidApkMetadata> {
+  if (!Number.isSafeInteger(fileSize) || fileSize < 22) {
+    throw new Error('APK is too small to contain a ZIP directory.');
+  }
+  const tailLength = Math.min(fileSize, 22 + 0xffff);
+  const tailStart = fileSize - tailLength;
+  const tail = await readRange(tailStart, fileSize - 1);
+  if (tail.byteLength !== tailLength) throw new Error('APK ZIP directory tail is truncated.');
+  const tailView = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+  let endOffset = -1;
+  for (let offset = tail.byteLength - 22; offset >= 0; offset -= 1) {
+    if (
+      u32(tailView, offset) === ZIP_END_OF_CENTRAL_DIRECTORY
+      && offset + 22 + u16(tailView, offset + 20) <= tail.byteLength
+    ) {
+      endOffset = offset;
+      break;
+    }
+  }
+  if (endOffset < 0) throw new Error('APK ZIP directory is missing.');
+
+  const diskNumber = u16(tailView, endOffset + 4);
+  const directoryDisk = u16(tailView, endOffset + 6);
+  const diskEntryCount = u16(tailView, endOffset + 8);
+  const entryCount = u16(tailView, endOffset + 10);
+  const directorySize = u32(tailView, endOffset + 12);
+  const directoryOffset = u32(tailView, endOffset + 16);
+  const directoryEndOffset = tailStart + endOffset;
+  if (
+    diskNumber !== 0
+    || directoryDisk !== 0
+    || diskEntryCount !== entryCount
+    || entryCount === 0xffff
+    || entryCount === 0
+    || directorySize === 0xffffffff
+    || directoryOffset === 0xffffffff
+    || directorySize === 0
+    || directorySize > MAX_CENTRAL_DIRECTORY_SIZE
+    || directoryOffset + directorySize > directoryEndOffset
+  ) {
+    throw new Error('APK ZIP directory uses unsupported or invalid offsets.');
+  }
+
+  const directory = await readRange(directoryOffset, directoryOffset + directorySize - 1);
+  if (directory.byteLength !== directorySize) throw new Error('APK ZIP directory is truncated.');
+  const directoryView = new DataView(directory.buffer, directory.byteOffset, directory.byteLength);
+  const decoder = new TextDecoder();
+  let entryOffset = 0;
+  for (let index = 0; index < entryCount; index += 1) {
+    if (entryOffset + 46 > directory.byteLength
+      || u32(directoryView, entryOffset) !== ZIP_CENTRAL_DIRECTORY_ENTRY) {
+      throw new Error('APK ZIP directory is corrupt.');
+    }
+    const method = u16(directoryView, entryOffset + 10);
+    const compressedSize = u32(directoryView, entryOffset + 20);
+    const uncompressedSize = u32(directoryView, entryOffset + 24);
+    const nameLength = u16(directoryView, entryOffset + 28);
+    const extraLength = u16(directoryView, entryOffset + 30);
+    const commentLength = u16(directoryView, entryOffset + 32);
+    const localOffset = u32(directoryView, entryOffset + 42);
+    const nextEntryOffset = entryOffset + 46 + nameLength + extraLength + commentLength;
+    if (nextEntryOffset > directory.byteLength) throw new Error('APK ZIP entry is truncated.');
+    const name = decoder.decode(directory.subarray(entryOffset + 46, entryOffset + 46 + nameLength));
+    if (name === 'AndroidManifest.xml') {
+      if (
+        compressedSize > MAX_MANIFEST_SIZE
+        || uncompressedSize > MAX_MANIFEST_SIZE
+        || localOffset + 30 > fileSize
+      ) {
+        throw new Error('APK manifest entry has invalid size or offset.');
+      }
+      const localHeader = await readRange(localOffset, localOffset + 29);
+      if (localHeader.byteLength !== 30) throw new Error('APK manifest ZIP entry is truncated.');
+      const localView = new DataView(localHeader.buffer, localHeader.byteOffset, localHeader.byteLength);
+      if (u32(localView, 0) !== ZIP_LOCAL_FILE_HEADER) {
+        throw new Error('APK manifest ZIP entry is corrupt.');
+      }
+      const localNameLength = u16(localView, 26);
+      const localExtraLength = u16(localView, 28);
+      const dataOffset = localOffset + 30 + localNameLength + localExtraLength;
+      const dataEndOffset = dataOffset + compressedSize;
+      if (!Number.isSafeInteger(dataEndOffset) || dataEndOffset > fileSize) {
+        throw new Error('APK manifest data is truncated.');
+      }
+      const compressed = await readRange(dataOffset, dataEndOffset - 1);
+      if (compressed.byteLength !== compressedSize) throw new Error('APK manifest data is truncated.');
+      return parseAndroidManifest(await decodeManifestEntry(compressed, method, uncompressedSize));
+    }
+    entryOffset = nextEntryOffset;
+  }
+  throw new Error('APK does not contain AndroidManifest.xml.');
 }

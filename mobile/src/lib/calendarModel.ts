@@ -1,7 +1,7 @@
 import {MANILA_ZONE, manilaDateTime, parseManila} from './automation';
 
-export type EventType = 'Personal' | 'Work' | 'Workout' | 'Reminder';
-export type EventRecurrence = 'none' | 'daily' | 'weekly';
+export type EventType = 'Personal' | 'Work' | 'Reminder';
+export type EventRecurrence = 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
 
 export type CalendarEvent = {
   id: string;
@@ -23,8 +23,7 @@ export type CalendarEvent = {
 export type WorkoutCalendarSchedule = {
   id: string;
   owner_id: string;
-  plan_id: string | null;
-  routine_name: string;
+  focus: string;
   frequency: 'daily' | 'weekly';
   weekday: number | null;
   scheduled_time: string;
@@ -39,7 +38,7 @@ export type WorkoutCalendarSchedule = {
 
 export type CalendarOccurrence = {
   id: string;
-  source: 'event' | 'workout';
+  source: 'event';
   title: string;
   eventType: EventType;
   startAt: string;
@@ -48,13 +47,11 @@ export type CalendarOccurrence = {
   color: string;
   description: string;
   event?: CalendarEvent;
-  schedule?: WorkoutCalendarSchedule;
 };
 
 const colors = {
   Personal: '#A855F7',
   Work: '#3B82F6',
-  Workout: '#22C55E',
   Reminder: '#F59E0B',
 } satisfies Record<EventType, string>;
 
@@ -101,6 +98,25 @@ export function monthDateRange(dateKey: string) {
   return {first, last};
 }
 
+function recurrenceMatchesDate(recurrence: EventRecurrence, baseDate: string, dateKey: string) {
+  if (recurrence === 'none' || recurrence === 'daily') return true;
+  const [baseYear, baseMonth, baseDay] = baseDate.split('-').map(Number);
+  const [year, month, day] = dateKey.split('-').map(Number);
+  const expectedDay = (targetYear: number, targetMonth: number) => Math.min(
+    baseDay,
+    new Date(Date.UTC(targetYear, targetMonth, 0)).getUTCDate(),
+  );
+  if (recurrence === 'weekly') {
+    return new Date(Date.UTC(baseYear, baseMonth - 1, baseDay)).getUTCDay()
+      === new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+  }
+  if (recurrence === 'monthly') {
+    const monthOffset = (year - baseYear) * 12 + month - baseMonth;
+    return monthOffset >= 0 && day === expectedDay(year, month);
+  }
+  return year >= baseYear && month === baseMonth && day === expectedDay(year, month);
+}
+
 export function eventOccurrenceOnDate(event: CalendarEvent, dateKey: string): CalendarOccurrence | null {
   const baseDate = dateKeyForInstant(event.start_at);
   if (dateKey < baseDate || (event.recurrence_until && dateKey > event.recurrence_until)) return null;
@@ -109,12 +125,7 @@ export function eventOccurrenceOnDate(event: CalendarEvent, dateKey: string): Ca
     const lastDate = dateKeyForInstant(Date.parse(event.end_at) - 1);
     if (dateKey > lastDate) return null;
   }
-  if (event.recurrence === 'weekly') {
-    const [year, month, day] = baseDate.split('-').map(Number);
-    const [targetYear, targetMonth, targetDay] = dateKey.split('-').map(Number);
-    if (new Date(Date.UTC(year, month - 1, day)).getUTCDay()
-      !== new Date(Date.UTC(targetYear, targetMonth - 1, targetDay)).getUTCDay()) return null;
-  }
+  if (!recurrenceMatchesDate(event.recurrence, baseDate, dateKey)) return null;
   const startAt = event.recurrence === 'none'
     ? event.start_at
     : parseManila(`${dateKey} ${manilaDateTime(Date.parse(event.start_at)).slice(11, 16)}`);
@@ -168,33 +179,6 @@ export function zonedDateTimeToIso(dateKey: string, time: string, timeZone: stri
     if (correction === 0) break;
   }
   return new Date(timestamp).toISOString();
-}
-
-export function workoutOccurrenceOnManilaDate(schedule: WorkoutCalendarSchedule, dateKey: string) {
-  if (!schedule.enabled) return null;
-  const createdAt = Date.parse(schedule.created_at);
-  for (const offset of [-1, 0, 1]) {
-    const sourceDate = addDateDays(dateKey, offset);
-    if (schedule.frequency === 'weekly') {
-      const [year, month, day] = sourceDate.split('-').map(Number);
-      if (new Date(Date.UTC(year, month - 1, day)).getUTCDay() !== schedule.weekday) continue;
-    }
-    const startAt = zonedDateTimeToIso(sourceDate, schedule.scheduled_time, schedule.timezone || MANILA_ZONE);
-    if (Date.parse(startAt) < createdAt || dateKeyForInstant(startAt) !== dateKey) continue;
-    return {
-      id: `${schedule.id}:${dateKey}`,
-      source: 'workout' as const,
-      title: schedule.routine_name,
-      eventType: 'Workout' as const,
-      startAt,
-      endAt: startAt,
-      allDay: false,
-      color: colors.Workout,
-      description: 'Scheduled home workout',
-      schedule,
-    };
-  }
-  return null;
 }
 
 export function nextWorkoutOccurrence(schedule: WorkoutCalendarSchedule, after = new Date()) {

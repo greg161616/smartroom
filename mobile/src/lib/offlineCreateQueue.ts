@@ -82,7 +82,7 @@ export async function enqueueOfflineCreate(
 export async function enqueueOfflineCreates(
   userId: string,
   ownerId: string,
-  changes: Array<{kind: OfflineCreateKind; payload: Record<string, unknown>}>,
+  changes: {kind: OfflineCreateKind; payload: Record<string, unknown>}[],
 ) {
   if (!userId || !ownerId) throw new Error('A signed-in workspace is required to save offline changes.');
   const key = storageKey(userId, ownerId);
@@ -142,9 +142,22 @@ async function applyOfflineCreate(operation: OfflineCreate) {
     case 'workout_session':
       result = await supabase.from('workout_sessions').upsert(operation.payload, {onConflict: 'id'});
       break;
-    case 'workout_set':
-      result = await supabase.from('workout_sets').upsert(operation.payload, {onConflict: 'id', ignoreDuplicates: true});
+    case 'workout_set': {
+      const payload = {...operation.payload};
+      if (typeof payload.exercise_id !== 'string' && typeof payload.exercise_slug === 'string') {
+        const {data, error} = await supabase.from('exercises').select('id')
+          .eq('slug', payload.exercise_slug).single();
+        if (error) throw error;
+        if (!data?.id) throw new Error(`Exercise "${payload.exercise_slug}" is not available on the server.`);
+        payload.exercise_id = data.id;
+        delete payload.exercise_slug;
+      }
+      if (typeof payload.exercise_id !== 'string') {
+        throw new Error('Offline workout progress is missing its exercise id.');
+      }
+      result = await supabase.from('workout_sets').upsert(payload, {onConflict: 'id', ignoreDuplicates: true});
       break;
+    }
   }
   if (result.error) throw result.error;
 }

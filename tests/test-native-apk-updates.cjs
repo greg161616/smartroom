@@ -9,9 +9,13 @@ const webhook = read('../supabase/functions/eas-build-release/index.ts');
 const downloadFunction = read('../supabase/functions/app-update-download/index.ts');
 const releaseMigration = read('../supabase/038.sql');
 const apkManifest = read('../supabase/functions/_shared/apkManifest.ts');
+const momentR2 = read('../supabase/functions/_shared/momentR2.ts');
 const config = read('../supabase/config.toml');
 const provider = read('../mobile/src/components/AppUpdateProvider.tsx');
 const settings = read('../mobile/src/app/(tabs)/settings.tsx');
+const automation = read('../mobile/src/app/(tabs)/automation.tsx');
+const widgetSync = read('../mobile/src/components/MomentsWidgetSync.tsx');
+const widgetCache = read('../mobile/src/lib/momentsWidgetCache.ts');
 const notes = read('../mobile/src/app/(tabs)/notes.tsx');
 const voiceNotes = read('../mobile/src/components/VoiceNotesPanel.tsx');
 const moments = read('../mobile/src/components/MomentsTab.tsx');
@@ -44,18 +48,30 @@ assert.match(releaseMigration, /app_releases_read_published_production/i);
 assert.match(releaseMigration, /alter publication supabase_realtime add table public\.app_releases/i);
 
 assert.match(webhook, /expo-signature/i);
+assert.match(webhook, /const WEBHOOK_BODY_LIMIT = 1024 \* 1024/);
+assert.match(webhook, /const APK_LIMIT = 200 \* 1024 \* 1024/);
+assert.match(webhook, /EAS webhook payload exceeds the configured request limit/);
+assert.match(webhook, /EAS APK artifact exceeds the configured release size limit/);
+assert.match(webhook, /EAS webhook signature verification failed/);
 assert.match(webhook, /HMAC', hash: 'SHA-1'/);
 assert.match(webhook, /secret\.length < 16/);
 assert.match(webhook, /metadata\.buildProfile !== 'smartroom-apk'/);
 assert.match(webhook, /metadata\.channel !== 'production'/);
 assert.match(webhook, /artifacts\/eas/);
-assert.match(webhook, /readAndroidApkMetadata/);
+assert.match(webhook, /readAndroidApkMetadataFromRanges/);
 assert.match(webhook, /actualApk\.packageName !== 'com\.smartroom\.iot'/);
-assert.match(webhook, /crypto\.subtle\.digest\('SHA-256', apk\)/);
+assert.match(webhook, /hash\.update\(part\)/);
+assert.match(webhook, /hash\.digest\(\)/);
+assert.match(webhook, /uploadR2ObjectMultipart/);
+assert.match(webhook, /onPart\(part\)/);
 assert.match(webhook, /min_sdk_version: actualApk\.minSdkVersion/);
 assert.match(webhook, /is_published: true/);
-assert.match(webhook, /createPresignedUrl\(\{[\s\S]*method: 'PUT'/);
+assert.match(momentR2, /method: 'PUT'/);
 assert.match(webhook, /app-releases\/\$\{buildId\}\.apk/);
+assert.match(momentR2, /const R2_MULTIPART_PART_SIZE = 8 \* 1024 \* 1024/);
+assert.match(momentR2, /uploadId/);
+assert.match(momentR2, /readR2ObjectRange/);
+assert.match(momentR2, /Could not abort the incomplete R2 APK multipart upload/);
 
 assert.match(downloadFunction, /requireAuthenticatedUser\(request\)/);
 assert.match(downloadFunction, /\.eq\('is_published', true\)/);
@@ -70,6 +86,7 @@ assert.match(config, /\[functions\.app-update-download\]\s+verify_jwt = true/);
 assert.match(reminderService, /p_platform:\s*Platform\.OS === 'android' \? 'android' : 'ios'/);
 assert.match(provider, /Application\.nativeBuildVersion/);
 assert.match(provider, /from\('app_releases'\)/);
+assert.match(provider, /const MAX_APK_SIZE_BYTES = 200 \* 1024 \* 1024/);
 assert.match(provider, /\.functions\.invoke/);
 assert.match(provider, /checkForNativeRelease: \(\) => Promise<void>/);
 assert.match(provider, /hasCheckedNativeRelease/);
@@ -94,12 +111,31 @@ assert.doesNotMatch(provider, /scheduleNotificationAsync/);
 assert.doesNotMatch(provider, /Alert\./);
 assert.match(provider, /addNotificationReceivedListener/);
 assert.match(provider, /addNotificationResponseReceivedListener/);
+const nativeReleaseListeners = provider.slice(
+  provider.indexOf('const notificationReceived'),
+  provider.indexOf('}, [checkForNativeRelease, nativeUpdatesEnabled, userId]);',
+    provider.indexOf('const notificationReceived')),
+);
+assert.match(nativeReleaseListeners, /event: 'INSERT'[\s\S]*table: 'app_releases'/);
+assert.doesNotMatch(provider, /setTimeout\(\(\) => void checkForNativeRelease\(\)/);
+assert.doesNotMatch(provider, /APK_AUTO_DOWNLOAD_KEY|autoDownloadEnabled|autoDownloadAttemptedFor/);
+assert.doesNotMatch(nativeReleaseListeners, /addNetworkStateListener|AppState\.addEventListener|setTimeout/);
+assert.match(widgetSync, /requireOptionalNativeModule\('ExpoWidgets'\)/);
+assert.match(widgetSync, /import\('\.\.\/widgets\/MomentsWidget'\)/);
+assert.doesNotMatch(widgetSync, /^import MomentsWidget from/m);
+assert.doesNotMatch(widgetCache, /from 'expo-widgets'/);
+assert.match(settings, /Version: \{installedVersion\}\.\{installedBuild\}/);
+assert.match(automation, /const screenFocused = useIsFocused\(\)/);
+assert.match(automation, /if \(!embedded \|\| !screenFocused\)/);
+assert.match(automation, /if \(loading \|\| offline !== false \|\| !accountUserId \|\| autoMarkedNotificationsRef\.current\) return/);
+assert.match(automation, /autoMarkedNotificationsRef\.current = true;\s*void markAllNotificationsRead\(\)/);
+assert.match(automation, /\.eq\('status', 'active'\)\s*\.is\('read_at', null\)/);
+assert.doesNotMatch(settings, /Application updates|OTA updates|Download automatically/);
 assert.match(settings, /Android update available/);
-assert.match(settings, /Installed version \{installedVersion\} · build \{installedBuild\}/);
-assert.match(settings, /Download automatically/);
-assert.match(settings, /label=\{checkingNativeRelease \? 'Checking…' : 'Retry check'\}/);
+assert.match(settings, /Download update/);
 assert.match(settings, /Retry download/);
 assert.match(settings, /Install update/);
+assert.match(settings, /label="Later"/);
 assert.doesNotMatch(settings, /Check for updates/);
 assert.match(docs, /Hybrid app updates/);
 assert.match(notes, /setReloadBlocker\('notes-editor'/);
@@ -247,6 +283,13 @@ async function testApkManifest() {
     versionCode: 42,
     minSdkVersion: 24,
   });
+  const fixture = new Uint8Array(apkFixture());
+  const rangedMetadata = await compiled.exports.readAndroidApkMetadataFromRanges(
+    fixture.byteLength,
+    async (start, end) => fixture.slice(start, end + 1),
+  );
+  assert.deepEqual(rangedMetadata, metadata);
+  await assert.rejects(compiled.exports.readAndroidApkMetadataFromRanges(30, async () => new Uint8Array(2)));
   await assert.rejects(compiled.exports.readAndroidApkMetadata(new Uint8Array([0x50, 0x4b, 0, 0])));
 }
 

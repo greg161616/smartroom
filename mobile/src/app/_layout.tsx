@@ -10,6 +10,7 @@ import {HouseholdInviteHandler} from '../components/HouseholdInviteHandler';
 import MomentsWidgetSync from '../components/MomentsWidgetSync';
 import {NetworkStatusBanner,NetworkStatusProvider} from '../components/NetworkStatusBanner';
 import {OfflineCreateSync} from '../components/OfflineCreateSync';
+import {WorkoutNotificationService} from '../components/WorkoutNotificationService';
 import {useTheme} from '../components/ui';
 function Root(){
  const {isDark,background}=useAuth();
@@ -18,7 +19,8 @@ function Root(){
  return <NetworkStatusProvider>
   <StatusBar style={isDark?'light':'dark'}/>
   <NetworkStatusBanner/>
-   <OfflineCreateSync/>
+  <OfflineCreateSync/>
+  <WorkoutNotificationService/>
   <HouseholdInviteHandler/>
   <MomentsWidgetSync/>
   {background?.kind==='image'

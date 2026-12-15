@@ -113,5 +113,40 @@ assert.match(migration, /eligible_overtime_hours/);
 assert.match(migration, /Resolve calculation warnings before finalizing/);
 assert.match(migration, /Currency and cutoff settings cannot change after a salary cutoff is created/);
 assert.doesNotMatch(migration, /withholding_tax|statutory_rate|sss_rate|philhealth_rate/i);
+const attendanceSalaryMigration = fs.readFileSync(path.join(__dirname, '../supabase/041.sql'), 'utf8');
+assert.match(attendanceSalaryMigration, /new\.deduct_unpaid_absences := new\.salary_type = 'monthly'/);
+assert.match(attendanceSalaryMigration, /set deduct_unpaid_absences = salary_type = 'monthly'/);
+
+const salaryPage = fs.readFileSync(path.join(__dirname, '../mobile/src/app/(tabs)/salary.tsx'), 'utf8');
+const salaryUi = salaryPage.slice(salaryPage.indexOf('const pageContent'));
+const pinInput = fs.readFileSync(path.join(__dirname, '../mobile/src/components/PinInput.tsx'), 'utf8');
+assert.match(pinInput, /Array\.from\(\{length: PIN_LENGTH\}/);
+assert.match(pinInput, /accessibilityLabel=\{`\$\{label\}, digit \$\{index \+ 1\} of \$\{PIN_LENGTH\}`\}/);
+assert.match(pinInput, /keyboardType="number-pad"/);
+assert.match(salaryPage, /<PinInput/);
+assert.match(salaryPage, /salary_pin_status/);
+assert.match(salaryPage, /verify_salary_pin/);
+assert.match(salaryPage, /set_salary_pin/);
+assert.match(salaryPage, /mode: 'salary-pin'/);
+assert.match(salaryPage, /['"]\*{8}['"]/);
+assert.match(salaryPage, /if \(!hasUnlockedSalary\) \{\s*setLoading\(false\);\s*return;/);
+assert.match(salaryUi, /accessibilityLabel=\{amountsVisible \? 'Hide salary amounts' : 'Show salary amounts'\}/);
+assert.doesNotMatch(salaryUi, /\bmoney\(/);
+assert.match(salaryUi, /amountsVisible \? Math\.max\(4, item\.total \/ chartMax \* 100\) : 4/);
+const recoveryPage = fs.readFileSync(path.join(__dirname, '../mobile/src/app/reset-password.tsx'), 'utf8');
+assert.match(recoveryPage, /pinResetMode = params\.mode === 'salary-pin'/);
+assert.match(recoveryPage, /verifyOtp\(\{[\s\S]*type: 'recovery'/);
+assert.match(recoveryPage, /reset_salary_pin/);
+
+const salaryPinMigration = fs.readFileSync(path.join(__dirname, '../supabase/042.sql'), 'utf8');
+for (const functionName of ['salary_pin_status', 'set_salary_pin', 'verify_salary_pin', 'reset_salary_pin']) {
+  assert.match(salaryPinMigration, new RegExp(`function public\\.${functionName}\\(`));
+}
+assert.match(salaryPinMigration, /alter table public\.salary_pin_protections enable row level security/i);
+assert.match(salaryPinMigration, /revoke all on public\.salary_pin_protections from public, anon, authenticated/i);
+assert.match(salaryPinMigration, /extensions\.crypt\(p_pin, extensions\.gen_salt\('bf', 12\)\)/i);
+assert.match(salaryPinMigration, /interval '10 minutes'/i);
+assert.match(salaryPinMigration, /auth\.jwt\(\) ->> 'auth_time'/i);
+assert.doesNotMatch(salaryPinMigration, /grant select on public\.salary_pin_protections/i);
 
 console.log('Salary cutoff ranges, report exports, earnings summaries, and migration safeguards passed.');

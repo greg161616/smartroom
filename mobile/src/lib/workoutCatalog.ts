@@ -11,7 +11,6 @@ export const WORKOUT_CATEGORIES = [
 ] as const;
 
 export const WORKOUT_DIFFICULTIES = ['Beginner', 'Intermediate', 'Advanced'] as const;
-export const WORKOUT_DURATIONS = [5, 10, 15, 20, 30] as const;
 export const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
 
 export type WorkoutCategory = typeof WORKOUT_CATEGORIES[number];
@@ -32,27 +31,6 @@ export type Exercise = {
   source_id?: string | null;
 };
 
-export type RoutineExercise = {
-  id?: string;
-  exercise: Exercise;
-  sets: number;
-  reps: number;
-  duration_seconds: number;
-  rest_seconds: number;
-};
-
-export type WorkoutRoutine = {
-  id: string;
-  planId: string | null;
-  name: string;
-  description: string;
-  difficulty: WorkoutDifficulty;
-  category: WorkoutCategory;
-  duration_minutes: number;
-  isTemplate: boolean;
-  exercises: RoutineExercise[];
-};
-
 export type WorkoutStep = {
   exercise: Exercise;
   setNumber: number;
@@ -61,18 +39,6 @@ export type WorkoutStep = {
   workSeconds: number;
   restSeconds: number;
   isWarmup?: boolean;
-};
-
-const MOVES: Record<WorkoutCategory, string[]> = {
-  'Full Body': ['squat', 'push-up', 'glute-bridge', 'mountain-climber', 'inchworm'],
-  Chest: ['push-up', 'wall-push-up', 'incline-push-up'],
-  Arms: ['close-grip-push-up', 'push-up', 'bear-crawl'],
-  Shoulders: ['pike-push-up', 'shoulder-tap', 'shadow-boxing'],
-  Back: ['bird-dog', 'superman-hold', 'prone-y-raise'],
-  Abs: ['plank', 'dead-bug', 'sit-up', 'bicycle-crunch', 'cross-body-crunch'],
-  Legs: ['squat', 'reverse-lunge', 'glute-bridge', 'wall-sit', 'calf-raise'],
-  Cardio: ['jumping-jack', 'high-knees', 'mountain-climber', 'burpee'],
-  Stretching: ['cat-cow', 'child-pose', 'hamstring-stretch', 'shoulder-stretch'],
 };
 
 export const BUNDLED_EXERCISES: Exercise[] = [
@@ -227,77 +193,30 @@ export function exerciseMotion(slug: string): 'squat' | 'push' | 'jump' | 'brace
   return 'reach';
 }
 
-const LEVELS: Record<WorkoutDifficulty, {sets: number; reps: number; rest: number; seconds: number}> = {
-  Beginner: {sets: 2, reps: 1, rest: 30, seconds: 0.9},
-  Intermediate: {sets: 3, reps: 1.35, rest: 20, seconds: 1},
-  Advanced: {sets: 4, reps: 1.7, rest: 15, seconds: 1.1},
+const LEVELS: Record<WorkoutDifficulty, {sets: number; reps: number; rest: number}> = {
+  Beginner: {sets: 2, reps: 1, rest: 30},
+  Intermediate: {sets: 3, reps: 1.35, rest: 20},
+  Advanced: {sets: 4, reps: 1.7, rest: 15},
 };
 
-function slugify(value: string) {
-  return value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-}
-
-export function createTemplateRoutines(exercises: Exercise[]): WorkoutRoutine[] {
-  const bySlug = new Map(exercises.map(exercise => [exercise.slug, exercise]));
-  return WORKOUT_DIFFICULTIES.flatMap(difficulty => WORKOUT_CATEGORIES.map(category => {
-    const level = LEVELS[difficulty];
-    const planExercises = MOVES[category]
-      .map(slug => bySlug.get(slug))
-      .filter((exercise): exercise is Exercise => !!exercise)
-      .map(exercise => {
-        const reps = exercise.default_reps === 0
-          ? 0
-          : Math.max(1, Math.round(exercise.default_reps * level.reps));
-        return {
-          exercise,
-          sets: level.sets,
-          reps,
-          duration_seconds: Math.max(10, Math.round(
-            (exercise.default_reps === 0
-              ? exercise.default_duration_seconds
-              : Math.max(20, reps * 3)) * level.seconds,
-          )),
-          rest_seconds: level.rest,
-        };
-      });
-    return {
-      id: `template:${slugify(difficulty)}:${slugify(category)}`,
-      planId: null,
-      name: `${difficulty} ${category}`,
-      description: 'A no-gym routine using bodyweight movements.',
-      difficulty,
-      category,
-      duration_minutes: 10,
-      isTemplate: true,
-      exercises: planExercises,
-    };
-  }));
-}
-
-export function buildWorkoutSteps(
-  routine: WorkoutRoutine,
-  durationMinutes: number,
+export function buildExerciseSteps(
+  exercise: Exercise,
+  difficulty: WorkoutDifficulty,
   library: Exercise[] = BUNDLED_EXERCISES,
 ): WorkoutStep[] {
-  const unscaled: WorkoutStep[] = routine.exercises.flatMap(item =>
-    Array.from({length: item.sets}, (_, index) => ({
-      exercise: item.exercise,
-      setNumber: index + 1,
-      setCount: item.sets,
-      reps: item.reps,
-      workSeconds: item.duration_seconds,
-      restSeconds: item.rest_seconds,
-    })),
-  );
-  if (!unscaled.length) return [];
-
-  const baseDuration = unscaled.reduce((total, step, index) =>
-    total + step.workSeconds + (index < unscaled.length - 1 ? step.restSeconds : 0), 0);
-  const scale = (durationMinutes * 60) / Math.max(1, baseDuration);
-  const steps: WorkoutStep[] = unscaled.map((step, index) => ({
-    ...step,
-    workSeconds: Math.max(10, Math.round(step.workSeconds * scale)),
-    restSeconds: index === unscaled.length - 1 ? 0 : Math.round(step.restSeconds * scale),
+  const level = LEVELS[difficulty];
+  const reps = exercise.default_reps === 0
+    ? 0
+    : Math.max(1, Math.round(exercise.default_reps * level.reps));
+  const steps: WorkoutStep[] = Array.from({length: level.sets}, (_, index) => ({
+    exercise,
+    setNumber: index + 1,
+    setCount: level.sets,
+    reps,
+    workSeconds: exercise.default_reps === 0
+      ? exercise.default_duration_seconds
+      : Math.max(20, reps * 3),
+    restSeconds: index === level.sets - 1 ? 0 : level.rest,
   }));
 
   const warmupExercise =

@@ -73,7 +73,7 @@ function FloatingTabBar({state, navigation}: TabBarProps) {
 
   const bottomOffset = Math.max(insets.bottom, 14);
   const barWidth = Math.min(360, Math.max(210, width - 24));
-  const visibleRoutes = state.routes.filter(route => !['schedules', 'workout', 'salary', 'automation'].includes(route.name));
+  const visibleRoutes = state.routes.filter(route => !['schedules', 'salary', 'automation', 'workout'].includes(route.name));
   const buttonWidth = Math.min(48, (barWidth - 16) / Math.max(1, visibleRoutes.length));
 
   return (

@@ -16,10 +16,11 @@ import {Ionicons} from '@expo/vector-icons';
 import {Image as ExpoImage} from 'expo-image';
 import * as ImagePicker from 'expo-image-picker';
 import {SafeAreaView} from 'react-native-safe-area-context';
-import {useFocusEffect} from 'expo-router';
+import {router, useFocusEffect} from 'expo-router';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
+import {PinInput} from '../../components/PinInput';
 import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {cardSurfaceStyle, contrastOn, useTheme, withAlpha} from '../../components/ui';
@@ -64,7 +65,6 @@ type SettingsDraft = {
   standardHours: string;
   monthlyWorkdays: string;
   paidLeavePolicy: LeavePolicy | '';
-  deductAbsences: boolean | null;
   expectedStartTime: string;
   lateDeduction: string;
   overtimeMultiplier: string;
@@ -100,7 +100,6 @@ const emptySettings: SettingsDraft = {
   standardHours: '8',
   monthlyWorkdays: '',
   paidLeavePolicy: '',
-  deductAbsences: null,
   expectedStartTime: '09:00',
   lateDeduction: '0',
   overtimeMultiplier: '',
@@ -135,7 +134,6 @@ function settingsDraft(settings: SalarySettings): SettingsDraft {
     standardHours: settings.standard_hours_per_day === null ? '' : String(settings.standard_hours_per_day),
     monthlyWorkdays: settings.monthly_workdays_per_month === null ? '' : String(settings.monthly_workdays_per_month),
     paidLeavePolicy: settings.paid_leave_policy,
-    deductAbsences: settings.deduct_unpaid_absences,
     expectedStartTime: settings.expected_start_time?.slice(0, 5) ?? '',
     lateDeduction: String(settings.late_deduction_per_minute),
     overtimeMultiplier: settings.overtime_multiplier === null ? '' : String(settings.overtime_multiplier),
@@ -310,11 +308,12 @@ function ActionButton({
 
 export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}) {
   const t = useTheme();
-  const {background} = useAuth();
+  const {background, session} = useAuth();
   const {workspaceOwnerId, canAccess} = useWorkspace();
   const screenBg = background?.kind === 'image' ? 'transparent' : t.bg;
   const ownerId = workspaceOwnerId;
   const salaryAllowed = canAccess('salary');
+  const authUserId = session?.user.id ?? '';
   const [settings, setSettings] = useState<SalarySettings | null>(null);
   const [draft, setDraft] = useState<SettingsDraft>(emptySettings);
   const [periods, setPeriods] = useState<SalaryPeriod[]>([]);
@@ -335,12 +334,118 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
   const [dealProofUri, setDealProofUri] = useState('');
   const [dealSaving, setDealSaving] = useState(false);
   const [previewProofUrl, setPreviewProofUrl] = useState('');
+  const [pinState, setPinState] = useState<'checking' | 'setup' | 'locked' | 'unlocked' | 'error'>('checking');
+  const [pinUnlockedFor, setPinUnlockedFor] = useState('');
+  const [pinValue, setPinValue] = useState('');
+  const [pinConfirmation, setPinConfirmation] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+  const [pinError, setPinError] = useState('');
+  const [amountsVisible, setAmountsVisible] = useState(false);
+
+  const hasUnlockedSalary = pinState === 'unlocked' && pinUnlockedFor === authUserId;
+  const checkSalaryPin = useCallback(async () => {
+    setPinState('checking');
+    setPinUnlockedFor('');
+    setPinError('');
+    setAmountsVisible(false);
+    if (!salaryAllowed) return;
+    if (!authUserId) {
+      setPinState('error');
+      setPinError('Sign in to access Salary.');
+      return;
+    }
+    try {
+      const {data, error} = await supabase.rpc('salary_pin_status');
+      if (error) throw error;
+      setPinState(data ? 'locked' : 'setup');
+    } catch (error) {
+      setPinState('error');
+      setPinError(error instanceof Error ? error.message : String(error));
+    }
+  }, [authUserId, salaryAllowed]);
+
+  useEffect(() => {
+    void Promise.resolve().then(checkSalaryPin);
+  }, [checkSalaryPin]);
+
+  async function saveSalaryPin() {
+    if (!/^\d{6}$/.test(pinValue)) {
+      setPinError('Enter a six-digit PIN.');
+      return;
+    }
+    if (pinValue !== pinConfirmation) {
+      setPinError('The PINs do not match.');
+      return;
+    }
+    setPinBusy(true);
+    setPinError('');
+    try {
+      const {error} = await supabase.rpc('set_salary_pin', {p_pin: pinValue});
+      if (error) throw error;
+      setPinState('unlocked');
+      setPinUnlockedFor(authUserId);
+      setPinValue('');
+      setPinConfirmation('');
+    } catch (error) {
+      setPinError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
+  async function unlockSalary() {
+    if (!/^\d{6}$/.test(pinValue)) {
+      setPinError('Enter your six-digit PIN.');
+      return;
+    }
+    setPinBusy(true);
+    setPinError('');
+    try {
+      const {data, error} = await supabase.rpc('verify_salary_pin', {p_pin: pinValue});
+      if (error) throw error;
+      if (!data) {
+        setPinValue('');
+        setPinError('Incorrect PIN, or too many attempts. Try again shortly.');
+        return;
+      }
+      setPinState('unlocked');
+      setPinUnlockedFor(authUserId);
+      setPinValue('');
+    } catch (error) {
+      setPinError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPinBusy(false);
+    }
+  }
+
+  async function startPinRecovery() {
+    const email = session?.user.email;
+    if (!email) {
+      setPinError('Your account does not have an email address for PIN recovery.');
+      return;
+    }
+    setPinBusy(true);
+    setPinError('');
+    try {
+      const {error} = await supabase.auth.resetPasswordForEmail(email, {redirectTo: 'mobile://invite'});
+      if (error) throw error;
+      router.push({pathname: '/reset-password', params: {mode: 'salary-pin', email}});
+    } catch (error) {
+      setPinError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setPinBusy(false);
+    }
+  }
 
   const loadData = useCallback(async (background = false) => {
     if (!ownerId || !salaryAllowed) {
       setSettings(null);
       setPeriods([]);
       setDeals([]);
+      setLoading(false);
+      return;
+    }
+    if (!hasUnlockedSalary) {
       setLoading(false);
       return;
     }
@@ -408,15 +513,16 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
     } finally {
       setLoading(false);
     }
-  }, [ownerId, salaryAllowed]);
+  }, [hasUnlockedSalary, ownerId, salaryAllowed]);
 
   useFocusEffect(useCallback(() => {
+    if (!hasUnlockedSalary) return undefined;
     void loadData();
     return undefined;
-  }, [loadData]));
+  }, [hasUnlockedSalary, loadData]));
 
   useEffect(() => {
-    if (!ownerId) return undefined;
+    if (!ownerId || !hasUnlockedSalary) return undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const channel = supabase.channel(`salary-attendance-${ownerId}`)
       .on('postgres_changes', {
@@ -437,7 +543,7 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
       if (timer) clearTimeout(timer);
       void supabase.removeChannel(channel);
     };
-  }, [loadData, ownerId]);
+  }, [hasUnlockedSalary, loadData, ownerId]);
 
   const selectedPeriod = periods.find(period => period.id === selectedPeriodId) ?? null;
   const currentRange = useMemo(() => {
@@ -461,6 +567,8 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
     .reduce((sum, period) => sum + amount(period.net_pay), 0);
   const chartMax = Math.max(1, ...monthlyTotals.map(item => item.total));
   const currency = settings?.currency_code ?? 'PHP';
+  const displayMoney = (value: number | string | null | undefined) =>
+    amountsVisible ? money(value ?? 0, currency) : '********';
   const reportableCurrent = selectedPeriod;
   const historyAdjustmentDetails = reportableCurrent?.calculation_snapshot?.adjustments ?? [];
   const canApproveOvertime = !!settings?.standard_hours_per_day && !!settings.overtime_multiplier;
@@ -565,8 +673,8 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
       setActionError('Enter a basic pay rate greater than zero.');
       return;
     }
-    if (!draft.paidLeavePolicy || (draft.salaryType === 'monthly' && draft.deductAbsences === null)) {
-      setActionError('Choose a paid-leave rule and whether monthly salary is reduced for absences.');
+    if (!draft.paidLeavePolicy) {
+      setActionError('Choose a paid-leave rule.');
       return;
     }
     if (draft.salaryType === 'monthly' && (!monthlyWorkdays || monthlyWorkdays <= 0 || monthlyWorkdays > 31)) {
@@ -579,10 +687,6 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
     }
     if (standardHours !== null && (!Number.isFinite(standardHours) || standardHours <= 0 || standardHours > 24)) {
       setActionError('Standard hours per day must be between 0 and 24.');
-      return;
-    }
-    if (draft.salaryType === 'hourly' && draft.deductAbsences && standardHours === null) {
-      setActionError('Set standard hours per day to calculate hourly absence deductions.');
       return;
     }
     if (overtimeMultiplier !== null && (!standardHours || !Number.isFinite(overtimeMultiplier) || overtimeMultiplier <= 0)) {
@@ -615,7 +719,7 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
         standard_hours_per_day: standardHours,
         monthly_workdays_per_month: draft.salaryType === 'monthly' ? monthlyWorkdays : null,
         paid_leave_policy: draft.paidLeavePolicy,
-        deduct_unpaid_absences: draft.salaryType === 'monthly' ? draft.deductAbsences : false,
+        deduct_unpaid_absences: draft.salaryType === 'monthly',
         expected_start_time: draft.expectedStartTime || null,
         late_deduction_per_minute: lateDeduction,
         overtime_multiplier: overtimeMultiplier,
@@ -784,6 +888,79 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
     );
   }
 
+  if (!hasUnlockedSalary) {
+    const setupPin = pinState === 'setup';
+    const pinGate = (
+      <>
+        {!embedded ? (
+          <View style={[styles.header, {borderColor: t.line}]}>
+            <View style={{flex: 1}}>
+              <Text style={[styles.eyebrow, {color: t.accent}]}>SMARTROOM · PAYROLL</Text>
+              <Text accessibilityRole="header" style={[styles.pageTitle, {color: t.text}]}>Salary</Text>
+            </View>
+            <Ionicons name="wallet-outline" size={24} color={t.accent} />
+          </View>
+        ) : null}
+        <View style={{flex: 1, justifyContent: 'center', padding: 20, backgroundColor: screenBg}}>
+          <View style={[styles.card, cardSurfaceStyle(t, 18), {width: '100%', maxWidth: 420, alignSelf: 'center'}]}>
+            <Ionicons name={setupPin ? 'key-outline' : 'lock-closed-outline'} size={30} color={t.accent} />
+            <Text style={[styles.heading, {color: t.text}]}>
+              {pinState === 'checking' ? 'Checking Salary access…'
+                : pinState === 'error' ? 'Salary PIN unavailable'
+                  : setupPin ? 'Create a Salary PIN' : 'Enter your Salary PIN'}
+            </Text>
+            <Text style={[styles.muted, {color: t.muted}]}>
+              {pinState === 'checking' ? 'Verifying your account protection.'
+                : pinState === 'error' ? 'Could not verify the account PIN. Check your connection and try again.'
+                  : setupPin ? 'Create a six-digit PIN to protect Salary on all your signed-in devices.'
+                    : 'Your account-synced PIN is required to view salary and earnings.'}
+            </Text>
+            {pinState === 'checking' ? <ActivityIndicator color={t.accent} /> : null}
+            {pinState === 'error' ? (
+              <ActionButton label="Try again" onPress={() => void checkSalaryPin()} disabled={pinBusy} />
+            ) : null}
+            {pinState === 'setup' || pinState === 'locked' ? (
+              <>
+                <PinInput
+                  label={setupPin ? 'Create Salary PIN' : 'Salary PIN'}
+                  value={pinValue}
+                  onChange={setPinValue}
+                  editable={!pinBusy}
+                />
+                {setupPin ? (
+                  <PinInput
+                    label="Confirm Salary PIN"
+                    value={pinConfirmation}
+                    onChange={setPinConfirmation}
+                    editable={!pinBusy}
+                  />
+                ) : null}
+                {pinError ? <Text style={{color: t.bad}}>{pinError}</Text> : null}
+                <ActionButton
+                  label={pinBusy ? 'Please wait…' : setupPin ? 'Create PIN' : 'Unlock Salary'}
+                  onPress={() => void (setupPin ? saveSalaryPin() : unlockSalary())}
+                  disabled={pinBusy}
+                />
+                {!setupPin ? (
+                  <ActionButton
+                    label={pinBusy ? 'Please wait…' : 'Forgot PIN? Verify account by email'}
+                    onPress={() => void startPinRecovery()}
+                    disabled={pinBusy}
+                    secondary
+                  />
+                ) : null}
+              </>
+            ) : pinState === 'checking' || pinState === 'error' ? (
+              pinError ? <Text style={{color: t.bad}}>{pinError}</Text> : null
+            ) : null}
+          </View>
+        </View>
+      </>
+    );
+    if (embedded) return <View style={{flex: 1, backgroundColor: screenBg}}>{pinGate}</View>;
+    return <SafeAreaView edges={['top', 'left', 'right']} style={{flex: 1, backgroundColor: screenBg}}>{pinGate}</SafeAreaView>;
+  }
+
   const pageContent = (
     <>
       {!embedded ? (
@@ -805,14 +982,27 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
         </View> : null}
 
         <View style={[styles.card, cardSurfaceStyle(t, 18)]}>
-          <SectionTitle title="Earnings dashboard" detail="₱500/day · 9:00 AM – 6:00 PM (Mon–Fri) · Cutoff 1st & 15th · Payroll 5th & 20th" />
+          <View style={{flexDirection: 'row', alignItems: 'center', gap: 8}}>
+            <View style={{flex: 1}}>
+              <SectionTitle title="Earnings dashboard" detail="Attendance-based earnings and payroll history." />
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={amountsVisible ? 'Hide salary amounts' : 'Show salary amounts'}
+              accessibilityState={{selected: amountsVisible}}
+              onPress={() => setAmountsVisible(value => !value)}
+              hitSlop={8}
+              style={{width: 42, height: 42, alignItems: 'center', justifyContent: 'center'}}
+            >
+              <Ionicons name={amountsVisible ? 'eye-off-outline' : 'eye-outline'} size={22} color={t.accent} />
+            </Pressable>
+          </View>
           <View style={styles.metrics}>
-            <Metric label="Estimated earnings" value={money(estimatedTotal + deals.reduce((sum, d) => sum + amount(d.commission_amount), 0), currency)} color={t.accent} />
-            <Metric label="20% Commissions" value={money(deals.reduce((sum, d) => sum + amount(d.commission_amount), 0), currency)} color={t.good} />
+            <Metric label="Estimated earnings" value={displayMoney(estimatedTotal + deals.reduce((sum, d) => sum + amount(d.commission_amount), 0))} color={t.accent} />
+            <Metric label="20% Commissions" value={displayMoney(deals.reduce((sum, d) => sum + amount(d.commission_amount), 0))} color={t.good} />
             <Metric label="Next payroll" value={dateLabel(nextPayrollDate(todayInManila()))} />
-            <Metric label="Current cutoff net" value={money(
+            <Metric label="Current cutoff net" value={displayMoney(
               periods.find(period => period.start_date <= todayInManila() && period.end_date >= todayInManila())?.net_pay ?? 0,
-              currency,
             )} />
             <Metric label="Present" value={String(selectedPeriod?.present_days ?? 0)} color={t.good} />
             <Metric label="Absent" value={String(selectedPeriod?.absent_days ?? 0)} color={t.bad} />
@@ -820,11 +1010,11 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
             <Metric label="Regular / OT hours" value={`${amount(selectedPeriod?.regular_hours).toFixed(2)} / ${amount(selectedPeriod?.approved_overtime_hours).toFixed(2)}`} />
           </View>
           {selectedPeriod ? <View style={styles.payBreakdown}>
-            <View style={styles.breakdownRow}><Text style={[styles.breakdownLabel, {color: t.muted}]}>Gross pay</Text><Text style={[styles.breakdownValue, {color: t.text}]}>{money(selectedPeriod.gross_pay, currency)}</Text></View>
-            <View style={styles.breakdownRow}><Text style={[styles.breakdownLabel, {color: t.muted}]}>Deductions</Text><Text style={[styles.breakdownValue, {color: t.text}]}>−{money(selectedPeriod.deductions, currency)}</Text></View>
+            <View style={styles.breakdownRow}><Text style={[styles.breakdownLabel, {color: t.muted}]}>Gross pay</Text><Text style={[styles.breakdownValue, {color: t.text}]}>{displayMoney(selectedPeriod.gross_pay)}</Text></View>
+            <View style={styles.breakdownRow}><Text style={[styles.breakdownLabel, {color: t.muted}]}>Deductions</Text><Text style={[styles.breakdownValue, {color: t.text}]}>{amountsVisible ? `−${displayMoney(selectedPeriod.deductions)}` : '********'}</Text></View>
             <View style={[styles.breakdownRow, styles.netRow, {borderColor: t.line}]}>
               <Text style={[styles.breakdownLabel, {color: t.text, fontWeight: '700'}]}>Estimated net</Text>
-              <Text style={[styles.netValue, {color: t.accent}]}>{money(selectedPeriod.net_pay, currency)}</Text>
+              <Text style={[styles.netValue, {color: t.accent}]}>{displayMoney(selectedPeriod.net_pay)}</Text>
             </View>
           </View> : <Text style={[styles.muted, {color: t.muted}]}>Set up pay rules to start your first cutoff.</Text>}
         </View>
@@ -846,7 +1036,7 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
           />
           {Number(dealAmount) > 0 ? (
             <Text style={[styles.label, {color: t.good}]}>
-              20% Commission: {money(Number(dealAmount) * COMMISSION_RATE, currency)}
+              20% Commission: {displayMoney(Number(dealAmount) * COMMISSION_RATE)}
             </Text>
           ) : null}
           <View style={styles.buttonRow}>
@@ -886,11 +1076,11 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
                 <View style={{flex: 1, gap: 2}}>
                   <Text style={[styles.adjustmentTitle, {color: t.text}]}>{deal.client_name}</Text>
                   <Text style={[styles.muted, {color: t.muted}]}>
-                    Deal {money(deal.deal_amount, currency)} · {dateLabel(deal.closed_at.slice(0, 10))}
+                    Deal {displayMoney(deal.deal_amount)} · {dateLabel(deal.closed_at.slice(0, 10))}
                   </Text>
                 </View>
                 <Text style={[styles.breakdownValue, {color: t.good}]}>
-                  +{money(deal.commission_amount, currency)}
+                  {amountsVisible ? `+${displayMoney(deal.commission_amount)}` : displayMoney(deal.commission_amount)}
                 </Text>
                 <Pressable accessibilityLabel="Delete closed deal" onPress={() => void removeClosedDeal(deal)} hitSlop={8}>
                   <Ionicons name="trash-outline" size={18} color={t.muted} />
@@ -939,17 +1129,12 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
           <Text style={[styles.label, {color: t.muted}]}>Leave pay rule (required)</Text>
           <Chips options={[{id: 'paid' as const, label: 'Pay leave'}, {id: 'unpaid' as const, label: 'Unpaid leave'}]}
             value={draft.paidLeavePolicy} onChange={paidLeavePolicy => updateDraft('paidLeavePolicy', paidLeavePolicy)} />
-          {draft.salaryType === 'monthly' ? <>
-            <Text style={[styles.label, {color: t.muted}]}>Deduct recorded absences from monthly salary? (required)</Text>
-            <Chips options={[{id: 'yes' as const, label: 'Yes'}, {id: 'no' as const, label: 'No'}]}
-              value={draft.deductAbsences === null ? '' : draft.deductAbsences ? 'yes' : 'no'}
-              onChange={value => updateDraft('deductAbsences', value === 'yes')} />
-          </> : <Text style={[styles.muted, {color: t.muted}]}>
-            Unworked absences do not earn hourly or daily pay; a separate absence deduction is not applied.
-          </Text>}
+          <Text style={[styles.muted, {color: t.muted}]}>
+            Hourly and daily pay uses recorded worked time/days. Monthly pay is prorated from attendance:
+            present and late days plus paid leave count as payable; recorded unpaid absences are deducted.
+          </Text>
           {settings ? <Text style={[styles.muted, {color: t.muted}]}>
-            Late deduction uses expected start time. Monthly pay uses the configured workday allocation;
-            recorded absences are deducted only when enabled. Hourly/daily pay includes worked/payable time only.
+            Late deduction uses expected start time. Monthly pay uses the configured workday allocation.
           </Text> : null}
           <View style={styles.buttonRow}>
             <ActionButton label={saving ? 'Saving…' : settings ? 'Save pay rules' : 'Save salary setup'}
@@ -978,11 +1163,11 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
             ))}
             <View style={styles.metrics}>
               <Metric label="Payable workdays" value={amount(selectedPeriod.payable_days).toFixed(2)} />
-              <Metric label="Regular earnings" value={money(selectedPeriod.regular_earnings, currency)} />
-              <Metric label="Overtime earnings" value={money(selectedPeriod.overtime_earnings, currency)} />
-              <Metric label="Allowances / bonuses" value={`${money(selectedPeriod.allowances, currency)} / ${money(selectedPeriod.bonuses, currency)}`} />
-              <Metric label="Deductions" value={money(selectedPeriod.deductions, currency)} />
-              <Metric label="Net pay" value={money(selectedPeriod.net_pay, currency)} color={t.accent} />
+              <Metric label="Regular earnings" value={displayMoney(selectedPeriod.regular_earnings)} />
+              <Metric label="Overtime earnings" value={displayMoney(selectedPeriod.overtime_earnings)} />
+              <Metric label="Allowances / bonuses" value={`${displayMoney(selectedPeriod.allowances)} / ${displayMoney(selectedPeriod.bonuses)}`} />
+              <Metric label="Deductions" value={displayMoney(selectedPeriod.deductions)} />
+              <Metric label="Net pay" value={displayMoney(selectedPeriod.net_pay)} color={t.accent} />
             </View>
             <Text style={[styles.headingSmall, {color: t.text}]}>Deduction breakdown</Text>
             <View style={styles.payBreakdown}>
@@ -991,19 +1176,19 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
                   Late ({deductionDetails?.late_minutes ?? 0} min)
                 </Text>
                 <Text style={[styles.breakdownValue, {color: t.text}]}>
-                  {money(deductionDetails?.late_deduction ?? 0, currency)}
+                  {displayMoney(deductionDetails?.late_deduction ?? 0)}
                 </Text>
               </View>
               <View style={styles.breakdownRow}>
                 <Text style={[styles.breakdownLabel, {color: t.muted}]}>Unpaid absences</Text>
                 <Text style={[styles.breakdownValue, {color: t.text}]}>
-                  {money(deductionDetails?.absence_deduction ?? 0, currency)}
+                  {displayMoney(deductionDetails?.absence_deduction ?? 0)}
                 </Text>
               </View>
               <View style={styles.breakdownRow}>
                 <Text style={[styles.breakdownLabel, {color: t.muted}]}>Other deductions</Text>
                 <Text style={[styles.breakdownValue, {color: t.text}]}>
-                  {money(deductionDetails?.other_deductions ?? 0, currency)}
+                  {displayMoney(deductionDetails?.other_deductions ?? 0)}
                 </Text>
               </View>
             </View>
@@ -1037,7 +1222,7 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
                 <Text style={{color: t.text, fontSize: 12}}>
                   {item.adjustment_type === 'overtime_approval'
                     ? `${amount(item.overtime_hours).toFixed(2)} h`
-                    : money(item.amount, currency)}
+                    : displayMoney(item.amount)}
                 </Text>
                 {selectedPeriod.status === 'draft' && item.id ? (
                   <Pressable onPress={() => void deleteAdjustment(item.id!)} accessibilityLabel="Remove adjustment">
@@ -1063,9 +1248,9 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
           {monthlyTotals.length ? <View style={styles.chart}>
             {monthlyTotals.map(item => (
               <View key={item.month} style={styles.chartColumn}>
-                <Text style={[styles.chartAmount, {color: t.muted}]}>{money(item.total, currency)}</Text>
+                <Text style={[styles.chartAmount, {color: t.muted}]}>{displayMoney(item.total)}</Text>
                 <View style={[styles.chartTrack, {backgroundColor: t.soft}]}>
-                  <View style={[styles.chartBar, {height: `${Math.max(4, item.total / chartMax * 100)}%`, backgroundColor: t.accent}]} />
+                  <View style={[styles.chartBar, {height: `${amountsVisible ? Math.max(4, item.total / chartMax * 100) : 4}%`, backgroundColor: t.accent}]} />
                 </View>
                 <Text style={[styles.chartLabel, {color: t.muted}]}>{item.month.slice(5)}</Text>
               </View>
@@ -1074,7 +1259,7 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
           <Text style={[styles.headingSmall, {color: t.text}]}>Yearly net earnings</Text>
           {yearlyTotals.map(item => <View key={item.year} style={[styles.breakdownRow, {borderColor: t.line}]}>
             <Text style={[styles.breakdownLabel, {color: t.muted}]}>{item.year}</Text>
-            <Text style={[styles.breakdownValue, {color: t.text}]}>{money(item.total, currency)}</Text>
+            <Text style={[styles.breakdownValue, {color: t.text}]}>{displayMoney(item.total)}</Text>
           </View>)}
           <Text style={[styles.headingSmall, {color: t.text}]}>Salary history</Text>
           <View style={styles.filterDates}>
@@ -1093,7 +1278,7 @@ export default function SalaryPage({embedded = false}: {embedded?: boolean} = {}
                   {period.is_estimate ? ' · estimate' : ''}
                 </Text>
               </View>
-              <Text style={[styles.breakdownValue, {color: t.text}]}>{money(period.net_pay, currency)}</Text>
+              <Text style={[styles.breakdownValue, {color: t.text}]}>{displayMoney(period.net_pay)}</Text>
             </Pressable>
           )) : <Text style={[styles.muted, {color: t.muted}]}>No cutoff records match these filters.</Text>}
           {loading ? <ActivityIndicator color={t.accent} /> : null}

@@ -15,6 +15,7 @@ import {
 import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import {useTheme} from './ui';
+import {WorkoutTimePicker} from './WorkoutTimePicker';
 import {manilaDateTime, validTime} from '../lib/automation';
 import {
   attendanceWorkedMinutes,
@@ -23,11 +24,10 @@ import {
   type EventRecurrence,
   type EventType,
   REMINDER_OFFSETS,
-  type WorkoutCalendarSchedule,
 } from '../lib/calendarModel';
 
 const PURPLE = '#A855F7';
-export const EVENT_TYPES: EventType[] = ['Personal', 'Work', 'Workout', 'Reminder'];
+export const EVENT_TYPES: EventType[] = ['Personal', 'Work', 'Reminder'];
 export const ATTENDANCE_STATUSES = [
   {id: 'present', label: 'Present'},
   {id: 'absent', label: 'Absent'},
@@ -59,12 +59,6 @@ export type AttendanceDraft = {
   timeOut: string;
   breakMinutes: string;
   notes: string;
-};
-
-export type ScheduleReminderDraft = {
-  enabled: boolean;
-  offset: number;
-  browserNotifications: boolean;
 };
 
 export function newEventDraft(dateKey: string): EventDraft {
@@ -114,8 +108,8 @@ export function attendanceToDraft(record?: {
 }): AttendanceDraft {
   return {
     status: record?.status ?? 'present',
-    timeIn: record?.time_in ? manilaDateTime(Date.parse(record.time_in)).slice(11, 16) : '',
-    timeOut: record?.time_out ? manilaDateTime(Date.parse(record.time_out)).slice(11, 16) : '',
+    timeIn: record?.time_in ? manilaDateTime(Date.parse(record.time_in)).slice(11, 16) : record ? '' : '09:00',
+    timeOut: record?.time_out ? manilaDateTime(Date.parse(record.time_out)).slice(11, 16) : record ? '' : '18:00',
     breakMinutes: String(record?.break_minutes ?? 0),
     notes: record?.notes ?? '',
   };
@@ -163,6 +157,38 @@ function SaveButton({label, disabled, onPress}: {label: string; disabled?: boole
       style={[styles.saveButton, {opacity: disabled ? 0.55 : 1}]}>
       <Text style={styles.saveLabel}>{label}</Text>
     </Pressable>
+  );
+}
+
+function AttendanceTimeField({label, value, defaultValue, onChange}: {
+  label: string;
+  value: string;
+  defaultValue: string;
+  onChange: (value: string) => void;
+}) {
+  const t = useTheme();
+  return (
+    <View style={styles.fieldGroup}>
+      <View style={{flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'}}>
+        <Text style={[styles.label, {color: t.muted}]}>{label}</Text>
+        {value ? (
+          <Pressable accessibilityRole="button" onPress={() => onChange('')} hitSlop={8}>
+            <Text style={{color: t.accent, fontSize: 12, fontWeight: '700'}}>Clear</Text>
+          </Pressable>
+        ) : null}
+      </View>
+      {value ? (
+        <WorkoutTimePicker value={value} onChange={onChange} caption="Asia/Manila time" />
+      ) : (
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => onChange(defaultValue)}
+          style={{minHeight: 46, justifyContent: 'center', paddingHorizontal: 12, borderWidth: 1, borderRadius: 11, borderColor: t.line, backgroundColor: t.soft}}
+        >
+          <Text style={{color: t.accent, fontSize: 14, fontWeight: '700'}}>Set time</Text>
+        </Pressable>
+      )}
+    </View>
   );
 }
 
@@ -244,6 +270,8 @@ export function CalendarEventEditor({visible, initial, saving, onClose, onSave, 
               ['none', 'Does not repeat'],
               ['daily', 'Daily'],
               ['weekly', 'Weekly'],
+              ['monthly', 'Monthly'],
+              ['yearly', 'Yearly'],
             ] as [EventRecurrence, string][]).map(([id, label]) => (
               <Chip key={id} label={label} active={draft.recurrence === id} onPress={() => update({recurrence: id})} />
             ))}
@@ -319,10 +347,10 @@ export function AttendanceEditor({visible, date, initial, saving, onClose, onSav
               onPress={() => update({status: item.id})} />)}
           </View>
         </View>
-        <View style={styles.dateFields}>
-          <View style={{flex: 1}}><Field label="TIME IN · HH:MM" value={draft.timeIn} onChangeText={timeIn => update({timeIn: timeIn.slice(0, 5)})} placeholder="09:00" keyboardType="numbers-and-punctuation" /></View>
-          <View style={{flex: 1}}><Field label="TIME OUT · HH:MM" value={draft.timeOut} onChangeText={timeOut => update({timeOut: timeOut.slice(0, 5)})} placeholder="17:00" keyboardType="numbers-and-punctuation" /></View>
-        </View>
+        <AttendanceTimeField label="TIME IN" value={draft.timeIn} defaultValue="09:00"
+          onChange={timeIn => update({timeIn})} />
+        <AttendanceTimeField label="TIME OUT" value={draft.timeOut} defaultValue="18:00"
+          onChange={timeOut => update({timeOut})} />
         <Field label="BREAK · MINUTES" value={draft.breakMinutes}
           onChangeText={breakMinutes => update({breakMinutes: breakMinutes.replace(/\D/g, '').slice(0, 3)})}
           placeholder="0" keyboardType="numeric" />
@@ -333,46 +361,6 @@ export function AttendanceEditor({visible, date, initial, saving, onClose, onSav
           <Text style={[styles.bodyTitle, {color: t.text}]}>Worked time: {previewMessage}</Text>
         </View>
         <Text style={[styles.hint, {color: t.muted}]}>Hours are calculated from time in/out minus break minutes and saved as attendance data for future salary reporting.</Text>
-      </ModalFrame>
-    </Modal>
-  );
-}
-
-export function WorkoutReminderEditor({visible, schedule, initial, saving, onClose, onSave, onPermission}: {
-  visible: boolean;
-  schedule: WorkoutCalendarSchedule | null;
-  initial: ScheduleReminderDraft;
-  saving: boolean;
-  onClose: () => void;
-  onSave: (draft: ScheduleReminderDraft) => void;
-  onPermission: () => Promise<boolean>;
-}) {
-  const t = useTheme();
-  const [draft, setDraft] = useState(initial);
-  const offsets = [0, ...REMINDER_OFFSETS];
-  return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onClose}>
-      <ModalFrame title="Workout reminder" onClose={onClose}
-        footer={<SaveButton label={saving ? 'Saving…' : 'Save reminder'} disabled={saving} onPress={() => onSave(draft)} />}>
-        <Text style={[styles.dateHeading, {color: t.text}]}>{schedule?.routine_name ?? ''}</Text>
-        <Text style={[styles.hint, {color: t.muted}]}>This updates the existing workout schedule; it does not create a duplicate calendar event.</Text>
-        <View style={styles.switchRow}>
-          <View style={{flex: 1, gap: 3}}>
-            <Text style={[styles.bodyTitle, {color: t.text}]}>In-app reminder</Text>
-            <Text style={[styles.hint, {color: t.muted}]}>Shown while SmartRoom is open.</Text>
-          </View>
-          <Switch value={draft.enabled} onValueChange={enabled => setDraft(current => ({...current, enabled}))}
-            trackColor={{false: t.line, true: `${PURPLE}88`}} thumbColor={draft.enabled ? PURPLE : t.muted} />
-        </View>
-        <View style={styles.fieldGroup}>
-          <Text style={[styles.label, {color: t.muted}]}>REMIND ME</Text>
-          <View style={styles.chipRow}>
-            {offsets.map(offset => (
-              <Chip key={offset} label={offset === 0 ? 'At workout time' : `${offset} min before`}
-                active={draft.offset === offset} onPress={() => setDraft(current => ({...current, offset}))} />
-            ))}
-          </View>
-        </View>
       </ModalFrame>
     </Modal>
   );

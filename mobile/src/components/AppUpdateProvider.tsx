@@ -40,8 +40,6 @@ type UpdateContextValue = {
   nativeDownloadStatus: NativeDownloadStatus;
   nativeDownloadProgress: number;
   nativeDownloadError: string;
-  autoDownloadEnabled: boolean;
-  setAutoDownloadEnabled: (enabled: boolean) => Promise<void>;
   downloadNativeRelease: () => Promise<void>;
   installNativeRelease: () => Promise<void>;
   setReloadBlocker: (key: string, blocked: boolean) => void;
@@ -50,7 +48,6 @@ type UpdateContextValue = {
 const AppUpdateContext = createContext<UpdateContextValue | null>(null);
 const MIN_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 const OTA_RELOAD_ATTEMPT_KEY = 'smartroom.ota.reload-attempt';
-const APK_AUTO_DOWNLOAD_KEY = 'smartroom.apk.auto-download';
 const APK_DIRECTORY_NAME = 'smartroom-apk-updates';
 const APK_FILE_PREFIX = 'smartroom-update-';
 const MAX_APK_SIZE_BYTES = 200 * 1024 * 1024;
@@ -132,10 +129,8 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
   const [nativeDownloadStatus, setNativeDownloadStatus] = useState<NativeDownloadStatus>('idle');
   const [nativeDownloadProgress, setNativeDownloadProgress] = useState(0);
   const [nativeDownloadError, setNativeDownloadError] = useState('');
-  const [autoDownloadEnabled, setAutoDownloadState] = useState(false);
   const [reloadBlocked, setReloadBlocked] = useState(false);
   const lastCheckedAt = useRef(0);
-  const lastNativeCheckAt = useRef(0);
   const otaCheckInFlight = useRef(false);
   const nativeCheckInFlight = useRef(false);
   const nativeDownloadInFlight = useRef(false);
@@ -147,7 +142,6 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
   const nativeDownloadTask = useRef<ReturnType<typeof File.createDownloadTask> | null>(null);
   const nativeReleaseId = useRef<string | null>(null);
   const previousUserId = useRef(userId);
-  const autoDownloadAttemptedFor = useRef<string | null>(null);
 
   const setReloadBlocker = useCallback((key: string, blocked: boolean) => {
     if (blocked) reloadBlockers.current.set(key, true);
@@ -262,7 +256,6 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
         .limit(25);
       if (queryError) throw queryError;
 
-      lastNativeCheckAt.current = Date.now();
       const deviceSdkVersion = Number(Platform.Version);
       const releaseData = (data ?? []).find(candidate => {
         const minSdk = Number(candidate.min_sdk_version);
@@ -306,7 +299,6 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
       };
       if (nativeReleaseId.current !== release.id) {
         nativeReleaseId.current = release.id;
-        autoDownloadAttemptedFor.current = null;
         setNativeDownloadStatus('idle');
         setNativeDownloadProgress(0);
         setNativeDownloadError('');
@@ -462,27 +454,6 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
     }
   }, [nativeDownloadStatus, nativeRelease]);
 
-  const setAutoDownloadEnabled = useCallback(async (enabled: boolean) => {
-    setAutoDownloadState(enabled);
-    try {
-      await AsyncStorage.setItem(APK_AUTO_DOWNLOAD_KEY, enabled ? 'true' : 'false');
-    } catch (error) {
-      setNativeDownloadError(`Could not save the automatic download preference: ${formatUnknownError(error)}`);
-    }
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    void AsyncStorage.getItem(APK_AUTO_DOWNLOAD_KEY).then(value => {
-      if (active) setAutoDownloadState(value === 'true');
-    }).catch(error => {
-      if (active) setNativeDownloadError(`Could not load the automatic download preference: ${formatUnknownError(error)}`);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   useEffect(() => {
     if (!updatesEnabled) return;
     const initialCheck = setTimeout(() => void checkForOtaUpdate(true), 1200);
@@ -543,20 +514,19 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
     if (!nativeUpdatesEnabled || !userId) {
       return;
     }
-    const initialCheck = setTimeout(() => void checkForNativeRelease(), 1500);
-    const appStateSubscription = AppState.addEventListener('change', nextState => {
-      if (nextState === 'active' && Date.now() - lastNativeCheckAt.current >= MIN_CHECK_INTERVAL_MS) {
-        void checkForNativeRelease();
-      }
-    });
     const notificationReceived = Notifications.addNotificationReceivedListener(notification => {
       if (notification.request.content.data?.type === 'native_app_update') void checkForNativeRelease();
     });
     const notificationResponse = Notifications.addNotificationResponseReceivedListener(response => {
       if (response.notification.request.content.data?.type === 'native_app_update') void checkForNativeRelease();
     });
-    const networkSubscription = Network.addNetworkStateListener(state => {
-      if (state.isConnected && state.isInternetReachable !== false) void checkForNativeRelease();
+    let active = true;
+    void Notifications.getLastNotificationResponseAsync().then(response => {
+      if (active && response?.notification.request.content.data?.type === 'native_app_update') {
+        void checkForNativeRelease();
+      }
+    }).catch(error => {
+      if (active) setNativeReleaseError(`Update notification could not be read: ${formatUnknownError(error)}`);
     });
     const channel = supabase.channel('app-release-updates')
       .on('postgres_changes', {
@@ -570,26 +540,12 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
       })
       .subscribe();
     return () => {
-      clearTimeout(initialCheck);
-      appStateSubscription.remove();
+      active = false;
       notificationReceived.remove();
       notificationResponse.remove();
-      networkSubscription.remove();
       void supabase.removeChannel(channel);
     };
   }, [checkForNativeRelease, nativeUpdatesEnabled, userId]);
-
-  useEffect(() => {
-    if (
-      !nativeRelease
-      || checkingNativeRelease
-      || nativeDownloadStatus !== 'idle'
-      || (!autoDownloadEnabled && !nativeRelease.is_mandatory)
-      || autoDownloadAttemptedFor.current === nativeRelease.id
-    ) return;
-    autoDownloadAttemptedFor.current = nativeRelease.id;
-    void downloadNativeRelease();
-  }, [autoDownloadEnabled, checkingNativeRelease, downloadNativeRelease, nativeDownloadStatus, nativeRelease]);
 
   return (
     <AppUpdateContext.Provider value={{
@@ -605,8 +561,6 @@ export function AppUpdateProvider({children}: {children: React.ReactNode}) {
       nativeDownloadStatus,
       nativeDownloadProgress,
       nativeDownloadError,
-      autoDownloadEnabled,
-      setAutoDownloadEnabled,
       downloadNativeRelease,
       installNativeRelease,
       setReloadBlocker,

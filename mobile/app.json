@@ -28,7 +28,7 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.smartroom.iot",
-      "versionCode": 11,
+      "versionCode": 13,
       "allowBackup": false
     },
     "web": {
@@ -78,6 +78,7 @@
       ],
       "expo-image",
       "expo-notifications",
+      "./plugins/withWorkoutAppVisibility",
       "expo-updates",
       "expo-status-bar",
       "expo-sharing",

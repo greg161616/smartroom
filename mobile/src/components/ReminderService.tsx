@@ -68,6 +68,10 @@ export function ReminderService() {
       router.push('/notes' as never);
       return;
     }
+    if (data?.path === '/workout') {
+      router.push({pathname: '/calendar', params: {section: 'workout'}} as never);
+      return;
+    }
     if (data?.path === '/settings') {
       router.push('/settings' as never);
       return;
@@ -76,6 +80,8 @@ export function ReminderService() {
   }, [router, switchWorkspace]);
 
   const handleNotificationResponse = useCallback((response: Notifications.NotificationResponse) => {
+    const data = response.notification.request.content.data as Record<string, unknown> | undefined;
+    if (data?.type === 'workout_reminder') return;
     const responseKey = `${response.notification.request.identifier}:${response.actionIdentifier}`;
     if (handledResponseRef.current === responseKey) return;
     handledResponseRef.current = responseKey;

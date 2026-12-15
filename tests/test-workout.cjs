@@ -37,12 +37,6 @@ const exerciseRows = [
   default_duration_seconds: 30,
 }));
 
-const routines = catalog.createTemplateRoutines(exerciseRows);
-assert.equal(routines.length, 27);
-assert.deepEqual([...new Set(routines.map(item => item.difficulty))], ['Beginner', 'Intermediate', 'Advanced']);
-assert.deepEqual([...new Set(routines.map(item => item.category))].sort(), categories.slice().sort());
-assert.ok(routines.every(item => item.exercises.length > 0));
-assert.ok(catalog.createTemplateRoutines(catalog.BUNDLED_EXERCISES).every(item => item.exercises.length > 0));
 assert.deepEqual(catalog.filterExercises(exerciseRows, 'shoulders', 'All').map(item => item.slug), [
   'pike-push-up', 'shadow-boxing', 'shoulder-tap',
 ]);
@@ -50,14 +44,18 @@ assert.equal(catalog.filterExercises(exerciseRows, 'push', 'Chest').length, 3);
 assert.equal(catalog.exerciseMotion('jumping-jack'), 'jump');
 assert.equal(catalog.exerciseMotion('bird-dog'), 'brace');
 
-const sample = routines.find(item => item.id === 'template:beginner:full-body');
-for (const minutes of [5, 10, 15, 20, 30]) {
-  const steps = catalog.buildWorkoutSteps(sample, minutes);
-  assert.ok(steps.length > 0);
-  assert.ok(steps.every(step => step.workSeconds > 0 && step.restSeconds >= 0));
-  const total = steps.reduce((sum, step) => sum + step.workSeconds + step.restSeconds, 0);
-  assert.ok(Math.abs(total - minutes * 60) <= steps.length);
-}
+const exercise = exerciseRows.find(item => item.slug === 'push-up');
+const pushUpSteps = catalog.buildExerciseSteps(exercise, 'Beginner', exerciseRows);
+assert.equal(pushUpSteps[0].isWarmup, true);
+assert.equal(pushUpSteps.filter(step => !step.isWarmup).length, 2);
+assert.ok(pushUpSteps.filter(step => !step.isWarmup).every(step => step.exercise.slug === 'push-up'));
+assert.ok(pushUpSteps.every(step => step.workSeconds > 0 && step.restSeconds >= 0));
+
+const timedExercise = exerciseRows.find(item => item.slug === 'plank');
+const timedSteps = catalog.buildExerciseSteps(timedExercise, 'Intermediate', exerciseRows)
+  .filter(step => !step.isWarmup);
+assert.equal(timedSteps.length, 3);
+assert.ok(timedSteps.every(step => step.reps === 0 && step.workSeconds === timedExercise.default_duration_seconds));
 assert.equal(catalog.formatWorkoutTime(61), '01:01');
 assert.equal(catalog.calculateWorkoutStreak(['2026-01-05T12:00:00', '2026-01-04T12:00:00'], new Date(2026, 0, 5, 15)), 2);
 
@@ -65,4 +63,4 @@ const monday = new Date(2026, 0, 5, 17, 0);
 assert.equal(catalog.nextWorkoutReminder('daily', null, '18:00', monday).getTime(), new Date(2026, 0, 5, 18, 0).getTime());
 assert.equal(catalog.nextWorkoutReminder('weekly', 1, '16:00', monday).getTime(), new Date(2026, 0, 12, 16, 0).getTime());
 
-console.log('Workout catalog, filtering, templates, durations, streaks, and schedules passed.');
+console.log('Exercise filtering, single-exercise sessions, streaks, and schedules passed.');

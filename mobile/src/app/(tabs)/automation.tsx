@@ -15,7 +15,7 @@ import {Ionicons} from '@expo/vector-icons';
 import {SafeAreaView} from 'react-native-safe-area-context';
 import * as Notifications from 'expo-notifications';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import {useRouter} from 'expo-router';
+import {useIsFocused, useRouter} from 'expo-router';
 import {useAuth} from '../../contexts/AppContext';
 import {useWorkspace} from '../../contexts/WorkspaceContext';
 import {useNetworkStatus} from '../../components/NetworkStatusBanner';
@@ -27,9 +27,7 @@ import {
   addDateDays,
   dateKeyForInstant,
   eventOccurrenceOnDate,
-  nextWorkoutOccurrence,
   type CalendarEvent,
-  type WorkoutCalendarSchedule,
 } from '../../lib/calendarModel';
 import {cutoffForDate, type CutoffFrequency} from '../../lib/salaryModel';
 
@@ -204,6 +202,7 @@ function Field({
 export default function AutomationPage({embedded = false}: {embedded?: boolean} = {}) {
   const t = useTheme();
   const router = useRouter();
+  const screenFocused = useIsFocused();
   const {session, background} = useAuth();
   const {workspaceOwnerId, canAccess, switchWorkspace} = useWorkspace();
   const userId = workspaceOwnerId;
@@ -212,7 +211,6 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const notificationCacheKey = accountUserId ? `smartroom-notifications-v1:${accountUserId}` : null;
   const activityAllowed = canAccess('activity');
   const calendarAllowed = canAccess('calendar');
-  const workoutsAllowed = canAccess('workouts');
   const salaryAllowed = canAccess('salary');
   const [automations, setAutomations] = useState<AutomationRow[]>([]);
   const [notifications, setNotifications] = useState<NotificationRow[]>([]);
@@ -220,10 +218,11 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const [failedDeliveryCount, setFailedDeliveryCount] = useState(0);
   const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);
   const [upcoming, setUpcoming] = useState<UpcomingReminder[]>([]);
-  const [sourceCounts, setSourceCounts] = useState({calendar: 0, workout: 0});
+  const [sourceCounts, setSourceCounts] = useState({calendar: 0});
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [deletingNotifications, setDeletingNotifications] = useState(false);
+  const [markingAllRead, setMarkingAllRead] = useState(false);
   const [loadingAllNotifications, setLoadingAllNotifications] = useState(false);
   const [error, setError] = useState('');
   const [editorVisible, setEditorVisible] = useState(false);
@@ -233,6 +232,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
   const [showAllNotifications, setShowAllNotifications] = useState(false);
   const [selectedNotificationIds, setSelectedNotificationIds] = useState<Set<string>>(() => new Set());
   const longPressHandledRef = useRef(false);
+  const autoMarkedNotificationsRef = useRef(false);
   const [draft, setDraft] = useState({
     title: '',
     body: '',
@@ -289,7 +289,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         return;
       }
 
-      const [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult] =
+      const [automationResult, notificationResult, preferenceResult, eventReminderResult, deliveryResult, salarySettingResult] =
         await Promise.all([
           supabase.from('automations').select('*').eq('owner_id', userId).order('next_run_at', {ascending: true}),
           supabase.from('notifications').select('*').eq('owner_id', accountUserId).order('created_at', {ascending: false}).limit(150),
@@ -297,16 +297,13 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           calendarAllowed
             ? supabase.from('event_reminders').select('id,event_id,offset_minutes,enabled').eq('owner_id', userId).eq('enabled', true)
             : Promise.resolve(null),
-          workoutsAllowed ? supabase.from('workout_schedules')
-            .select('id,owner_id,plan_id,routine_name,frequency,weekday,scheduled_time,timezone,enabled,reminder_enabled,reminder_offset_minutes,browser_notifications,next_reminder_at,created_at')
-            .eq('owner_id', userId).eq('enabled', true).eq('reminder_enabled', true) : Promise.resolve(null),
           supabase.from('notification_deliveries')
             .select('notification_id,error').eq('owner_id', accountUserId).eq('status', 'failed'),
           salaryAllowed ? supabase.from('salary_settings')
             .select('cutoff_frequency,cutoff_anchor')
             .eq('owner_id', userId).maybeSingle() : Promise.resolve(null),
         ]);
-      for (const result of [automationResult, notificationResult, preferenceResult, eventReminderResult, workoutResult, deliveryResult, salarySettingResult]) {
+      for (const result of [automationResult, notificationResult, preferenceResult, eventReminderResult, deliveryResult, salarySettingResult]) {
         if (result?.error) throw result.error;
       }
 
@@ -366,15 +363,6 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
           time: Math.max(now, start - reminder.offset_minutes * 60_000),
         });
       }
-      for (const schedule of (workoutResult?.data ?? []) as WorkoutCalendarSchedule[]) {
-        const occurrence = nextWorkoutOccurrence(schedule, new Date(now));
-        sources.push({
-          id: `workout:${schedule.id}`,
-          title: schedule.routine_name,
-          source: 'Workout',
-          time: Math.max(now, occurrence.getTime() - schedule.reminder_offset_minutes * 60_000),
-        });
-      }
       const preferenceRow = preferenceResult.data as Record<string, unknown> | null;
       if (preferenceRow) {
         const weekdays = Array.isArray(preferenceRow.attendance_weekdays)
@@ -413,13 +401,13 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
         }
       }
       setUpcoming(sources.sort((a, b) => a.time - b.time).slice(0, 8));
-      setSourceCounts({calendar: reminders.length, workout: (workoutResult?.data ?? []).length});
+      setSourceCounts({calendar: reminders.length});
     } catch (loadError) {
       setError(err(loadError));
     } finally {
       setLoading(false);
     }
-  }, [accountUserId, activityAllowed, calendarAllowed, embedded, notificationCacheKey, offline, salaryAllowed, userId, workoutsAllowed]);
+  }, [accountUserId, activityAllowed, calendarAllowed, embedded, notificationCacheKey, offline, salaryAllowed, userId]);
 
   useEffect(() => {
     if (!notificationCacheKey || notificationCacheLoadedKey !== notificationCacheKey) return;
@@ -431,10 +419,6 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     const timer = setTimeout(() => void loadData(), 0);
     return () => clearTimeout(timer);
   }, [loadData]);
-
-  useEffect(() => {
-    if (offline !== false) setSelectedNotificationIds(new Set());
-  }, [offline]);
 
   const counts = useMemo(() => ({
     upcoming: automations.filter(item => item.enabled && item.status === 'active' && item.next_run_at).length + upcoming.length,
@@ -656,6 +640,45 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
     else void loadData();
   };
 
+  const markAllNotificationsRead = useCallback(async () => {
+    if (offline !== false) {
+      Alert.alert('Offline', 'Marking notifications as read is only available while online.');
+      return;
+    }
+    if (!accountUserId || markingAllRead) return;
+    const readAt = new Date().toISOString();
+    setMarkingAllRead(true);
+    setError('');
+    try {
+      const {error: updateError} = await supabase.from('notifications')
+        .update({read_at: readAt})
+        .eq('owner_id', accountUserId)
+        .eq('status', 'active')
+        .is('read_at', null);
+      if (updateError) throw updateError;
+      setNotifications(current => current.map(notification => (
+        notification.status === 'active' && !notification.read_at
+          ? {...notification, read_at: readAt}
+          : notification
+      )));
+      setSelectedNotificationIds(new Set());
+    } catch (updateError) {
+      setError(`Could not mark notifications as read: ${err(updateError)}`);
+    } finally {
+      setMarkingAllRead(false);
+    }
+  }, [accountUserId, markingAllRead, offline]);
+
+  useEffect(() => {
+    if (!embedded || !screenFocused) {
+      autoMarkedNotificationsRef.current = false;
+      return;
+    }
+    if (loading || offline !== false || !accountUserId || autoMarkedNotificationsRef.current) return;
+    autoMarkedNotificationsRef.current = true;
+    void markAllNotificationsRead();
+  }, [accountUserId, embedded, loading, markAllNotificationsRead, offline, screenFocused]);
+
   const deleteNotifications = async (ids: string[]) => {
     if (offline !== false) {
       Alert.alert('Offline', 'Deleting notifications is only available while online.');
@@ -790,17 +813,12 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
       router.push({pathname: '/notes', params: {showMoments: '1'}} as never);
       return;
     }
+    if (notification.data.path === '/workout' || notification.data.section === 'workout') {
+      router.push({pathname: '/calendar', params: {section: 'workout'}} as never);
+      return;
+    }
     const section = notification.data.section;
-    if (section === 'workout') {
-      router.push({
-        pathname: '/calendar',
-        params: {
-          section: 'workout',
-          routineId: String(notification.data.routine_id ?? ''),
-          routineName: String(notification.data.routine_name ?? ''),
-        },
-      } as never);
-    } else if (section === 'salary' || section === 'attendance') {
+    if (section === 'salary' || section === 'attendance') {
       router.push({pathname: '/calendar', params: {section}} as never);
     } else {
       router.push('/calendar');
@@ -962,7 +980,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
               ))}
               {upcoming.map(item => (
                 <View key={item.id} style={{flexDirection: 'row', alignItems: 'center', gap: 10}}>
-                  <Ionicons name={item.source === 'Workout' ? 'barbell-outline' : 'calendar-outline'} color={t.accent} size={19} />
+                  <Ionicons name="calendar-outline" color={t.accent} size={19} />
                   <View style={{flex: 1}}>
                     <Text style={{color: t.text, fontWeight: '600'}}>{item.title}</Text>
                     <Text style={{color: t.muted, fontSize: 12}}>{item.source} · {formattedTime(item.time)}</Text>
@@ -971,7 +989,7 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
               ))}
             </>
           ) : (
-            <Text style={{color: t.muted}}>No upcoming reminders. Connected Calendar: {sourceCounts.calendar}; Workout: {sourceCounts.workout}.</Text>
+            <Text style={{color: t.muted}}>No upcoming reminders. Connected Calendar: {sourceCounts.calendar}.</Text>
           )}
 
           {editorVisible ? (
@@ -1128,6 +1146,16 @@ export default function AutomationPage({embedded = false}: {embedded?: boolean} 
               </View>
             )}
           </View>
+          {counts.unread > 0 && offline === false ? (
+            <View style={{alignItems: 'flex-end'}}>
+              <ActionButton
+                label={markingAllRead ? 'Marking read…' : 'Mark all as read'}
+                secondary
+                disabled={markingAllRead}
+                onPress={() => void markAllNotificationsRead()}
+              />
+            </View>
+          ) : null}
           {!embedded ? <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{gap: 7}}>
             {(['all', 'unread', 'active', 'completed', 'failed'] as const).map(value => (
               <Pressable key={value} onPress={() => setFilter(value)} style={{paddingHorizontal: 11, paddingVertical: 8, borderRadius: 9, backgroundColor: filter === value ? withAlpha(t.accent, 0.16) : t.soft}}>

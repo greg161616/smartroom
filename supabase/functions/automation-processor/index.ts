@@ -18,7 +18,7 @@ type EventRow = {
   title: string;
   start_at: string;
   end_at: string;
-  recurrence: 'none' | 'daily' | 'weekly';
+  recurrence: 'none' | 'daily' | 'weekly' | 'monthly' | 'yearly';
   recurrence_until: string | null;
 };
 
@@ -29,22 +29,6 @@ type ReminderRow = {
   offset_minutes: number;
   enabled: boolean;
   last_notified_occurrence: string | null;
-};
-
-type WorkoutRow = {
-  id: string;
-  owner_id: string;
-  plan_id: string | null;
-  routine_name: string;
-  frequency: 'daily' | 'weekly';
-  weekday: number | null;
-  scheduled_time: string;
-  timezone: string;
-  enabled: boolean;
-  reminder_enabled: boolean;
-  reminder_offset_minutes: number;
-  browser_notifications: boolean;
-  next_reminder_at: string;
 };
 
 type PreferenceRow = {
@@ -115,11 +99,18 @@ function eventStart(event: EventRow, date: string) {
   const baseDate = dateKey(new Date(event.start_at));
   if (date < baseDate || (event.recurrence_until && date > event.recurrence_until)) return null;
   if (event.recurrence === 'none') return date === baseDate ? new Date(event.start_at) : null;
+  const [baseYear, baseMonth, baseDay] = baseDate.split('-').map(Number);
+  const [year, month, day] = date.split('-').map(Number);
   if (event.recurrence === 'weekly') {
-    const [year, month, day] = baseDate.split('-').map(Number);
-    const [targetYear, targetMonth, targetDay] = date.split('-').map(Number);
-    if (new Date(Date.UTC(year, month - 1, day)).getUTCDay()
-      !== new Date(Date.UTC(targetYear, targetMonth - 1, targetDay)).getUTCDay()) return null;
+    if (new Date(Date.UTC(baseYear, baseMonth - 1, baseDay)).getUTCDay()
+      !== new Date(Date.UTC(year, month - 1, day)).getUTCDay()) return null;
+  } else if (event.recurrence === 'monthly') {
+    const monthOffset = (year - baseYear) * 12 + month - baseMonth;
+    const occurrenceDay = Math.min(baseDay, new Date(Date.UTC(year, month, 0)).getUTCDate());
+    if (monthOffset < 0 || day !== occurrenceDay) return null;
+  } else if (event.recurrence === 'yearly') {
+    const occurrenceDay = Math.min(baseDay, new Date(Date.UTC(year, baseMonth, 0)).getUTCDate());
+    if (year < baseYear || month !== baseMonth || day !== occurrenceDay) return null;
   }
   return zonedIso(date, new Intl.DateTimeFormat('en-GB', {
     timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -192,72 +183,6 @@ async function processEvents(now: Date) {
         data: {path: '/calendar', browser_notifications: true, end_at: new Date(startMs + duration).toISOString()},
       });
       break;
-    }
-  }
-}
-
-function nextWorkoutStart(schedule: WorkoutRow, after: Date) {
-  const zone = schedule.timezone || timezone;
-  const current = localParts(after, zone);
-  let date = `${current.year}-${String(current.month).padStart(2, '0')}-${String(current.day).padStart(2, '0')}`;
-  if (schedule.frequency === 'weekly' && schedule.weekday === null) {
-    throw new Error(`Workout schedule ${schedule.id} is missing its weekday.`);
-  }
-  for (let offset = 0; offset < 8; offset += 1) {
-    const [year, month, day] = date.split('-').map(Number);
-    const weekday = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
-    if (schedule.frequency === 'daily' || weekday === schedule.weekday) {
-      const occurrence = zonedIso(date, schedule.scheduled_time, zone);
-      if (occurrence.getTime() >= after.getTime()) return occurrence;
-    }
-    date = addDays(date, 1);
-  }
-  throw new Error(`Could not calculate next workout time for ${schedule.id}.`);
-}
-
-async function processWorkouts(now: Date) {
-  const {data, error} = await supabase.from('workout_schedules')
-    .select('id,owner_id,plan_id,routine_name,frequency,weekday,scheduled_time,timezone,enabled,reminder_enabled,reminder_offset_minutes,browser_notifications,next_reminder_at')
-    .eq('enabled', true).eq('reminder_enabled', true).limit(2000);
-  assertError(error);
-
-  for (const schedule of (data ?? []) as WorkoutRow[]) {
-    const start = new Date(schedule.next_reminder_at);
-    if (!Number.isFinite(start.getTime())) continue;
-    const startMs = start.getTime();
-    const notifyMs = startMs - schedule.reminder_offset_minutes * 60_000;
-    const due = now.getTime() >= notifyMs
-      && (schedule.reminder_offset_minutes === 0
-        ? now.getTime() < startMs + 5 * 60_000
-        : now.getTime() < startMs);
-    if (due) {
-      await enqueue({
-        ownerId: schedule.owner_id,
-        sourceType: 'workout',
-        sourceId: schedule.id,
-        occurrence: start.toISOString(),
-        dedupeKey: `workout:${schedule.id}:${start.toISOString()}`,
-        title: schedule.routine_name,
-        body: schedule.reminder_offset_minutes
-          ? `Workout starts in ${schedule.reminder_offset_minutes} minutes.`
-          : 'Your scheduled workout starts now.',
-        data: {
-          path: '/calendar',
-          section: 'workout',
-          routine_id: schedule.plan_id,
-          routine_name: schedule.routine_name,
-          browser_notifications: schedule.browser_notifications,
-        },
-      });
-    }
-    if (now.getTime() >= startMs + 60_000) {
-      const next = nextWorkoutStart(schedule, new Date(startMs + 1000));
-      const {error: updateError} = await supabase.from('workout_schedules')
-        .update({next_reminder_at: next.toISOString()})
-        .eq('id', schedule.id)
-        .eq('owner_id', schedule.owner_id)
-        .eq('next_reminder_at', schedule.next_reminder_at);
-      assertError(updateError);
     }
   }
 }
@@ -427,7 +352,6 @@ Deno.serve(async request => {
     assertError(preferenceError);
     const preferences = (preferencesData ?? []) as PreferenceRow[];
     await processEvents(now);
-    await processWorkouts(now);
     await processAttendance(preferences, now);
     await processSalary(preferences, now);
     return Response.json({processed_at: now.toISOString()});

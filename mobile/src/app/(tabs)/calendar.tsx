@@ -22,9 +22,8 @@ import {useDevice} from '../../contexts/DeviceContext';
 import {cardSurfaceStyle, contrastOn, err, useTheme, withAlpha} from '../../components/ui';
 import {supabase} from '../../lib/supabase';
 import {useNetworkStatus} from '../../components/NetworkStatusBanner';
-import {createOfflineId, enqueueOfflineCreates, subscribeOfflineCreateSync} from '../../lib/offlineCreateQueue';
 import {Schedules} from '../../components/Schedules';
-import WorkoutPage from './workout';
+import {createOfflineId, enqueueOfflineCreates, subscribeOfflineCreateSync} from '../../lib/offlineCreateQueue';
 import SalaryPage from './salary';
 import {
   addDateDays,
@@ -35,13 +34,10 @@ import {
   formatManilaDate,
   monthDateRange,
   monthGridDays,
-  nextWorkoutOccurrence,
   shiftCalendarDate,
   todayInManila,
-  workoutOccurrenceOnManilaDate,
   type CalendarEvent,
   type CalendarOccurrence,
-  type WorkoutCalendarSchedule,
 } from '../../lib/calendarModel';
 import {MANILA_ZONE, parseManila, validTime} from '../../lib/automation';
 import {
@@ -52,16 +48,15 @@ import {
   eventToDraft,
   newEventDraft,
   attendanceToDraft,
-  WorkoutReminderEditor,
   type AttendanceDraft,
   type AttendanceStatus,
   type EventDraft,
-  type ScheduleReminderDraft,
 } from '../../components/CalendarEditors';
+import {WorkoutModule} from './workout';
 
 const PURPLE = '#A855F7';
 const CALENDAR_ADD_FAB_BOTTOM = 132;
-type Section = 'dashboard' | 'calendar' | 'automation' | 'workout' | 'salary';
+type Section = 'dashboard' | 'calendar' | 'workout' | 'automation' | 'salary';
 type EventReminder = {id: string; event_id: string; offset_minutes: number; enabled: boolean};
 type AttendanceRecord = {
   id: string;
@@ -74,18 +69,20 @@ type AttendanceRecord = {
   worked_minutes: number;
   notes: string;
 };
-type WorkoutSession = {
-  id: string;
-  plan_id: string | null;
-  routine_name: string;
-  status: 'in_progress' | 'completed' | 'abandoned';
-  started_at: string;
-  completed_at: string | null;
-  duration_seconds: number;
-};
 type ReminderItem = {id: string; title: string; at: Date; description: string};
 
-const EVENT_FILTERS = ['Personal', 'Work', 'Workout', 'Reminder'] as const;
+const EVENT_FILTERS = ['Personal', 'Work', 'Reminder'] as const;
+const EVENT_BLUE = '#3B82F6';
+function isCalendarEvent(value: unknown): value is CalendarEvent {
+  if (!value || typeof value !== 'object') return false;
+  const eventType = (value as {event_type?: unknown}).event_type;
+  return EVENT_FILTERS.some(type => type === eventType);
+}
+
+function cachedCalendarEvents(value: unknown): CalendarEvent[] {
+  return Array.isArray(value) ? value.filter(isCalendarEvent) : [];
+}
+
 const STATUS_COLORS: Record<AttendanceStatus, string> = {
   present: '#22C55E',
   absent: '#EF4444',
@@ -113,6 +110,10 @@ function dayNumber(dateKey: string) {
   return Number(dateKey.slice(8, 10));
 }
 
+function minutesLabel(minutes: number) {
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
 function dateList(first: string, last: string) {
   const result: string[] = [];
   for (let date = first; date <= last; date = addDateDays(date, 1)) result.push(date);
@@ -122,16 +123,11 @@ function dateList(first: string, last: string) {
 function occurrencesForDates(
   dates: string[],
   events: CalendarEvent[],
-  schedules: WorkoutCalendarSchedule[],
 ) {
   const result: CalendarOccurrence[] = [];
   for (const date of dates) {
     for (const event of events) {
       const occurrence = eventOccurrenceOnDate(event, date);
-      if (occurrence) result.push(occurrence);
-    }
-    for (const schedule of schedules) {
-      const occurrence = workoutOccurrenceOnManilaDate(schedule, date);
       if (occurrence) result.push(occurrence);
     }
   }
@@ -143,15 +139,12 @@ function nextEventOccurrence(event: CalendarEvent, after: Date) {
   const startDate = event.recurrence === 'none'
     ? baseDate
     : dateKeyForInstant(after) < baseDate ? baseDate : dateKeyForInstant(after);
-  for (let offset = 0; offset <= 14; offset += 1) {
+  const searchDays = event.recurrence === 'yearly' ? 367 : event.recurrence === 'monthly' ? 32 : 14;
+  for (let offset = 0; offset <= searchDays; offset += 1) {
     const occurrence = eventOccurrenceOnDate(event, addDateDays(startDate, offset));
     if (occurrence && Date.parse(occurrence.endAt) > after.getTime()) return occurrence;
   }
   return null;
-}
-
-function minutesLabel(minutes: number) {
-  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 }
 
 function Card({children, style}: {children: React.ReactNode; style?: object}) {
@@ -189,16 +182,19 @@ function FilterChip({label, active, onPress}: {label: string; active: boolean; o
   );
 }
 
-function EventRow({occurrence, onEdit, onReminder}: {
+function EventRow({occurrence, onEdit}: {
   occurrence: CalendarOccurrence;
   onEdit: () => void;
-  onReminder: () => void;
 }) {
   const t = useTheme();
-  const isWorkout = occurrence.source === 'workout';
   return (
-    <View style={[styles.eventRow, {borderColor: t.line}]}>
-      <View style={[styles.eventStripe, {backgroundColor: occurrence.color}]} />
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`Edit event: ${occurrence.title}`}
+      onPress={onEdit}
+      style={[styles.eventRow, {borderColor: t.line}]}
+    >
+      <View style={[styles.eventStripe, {backgroundColor: EVENT_BLUE}]} />
       <View style={{flex: 1, gap: 4}}>
         <View style={styles.eventHeading}>
           <Text style={[styles.eventTitle, {color: t.text}]} numberOfLines={1}>{occurrence.title}</Text>
@@ -206,22 +202,14 @@ function EventRow({occurrence, onEdit, onReminder}: {
             {occurrence.allDay ? 'All day' : formatManilaClock(occurrence.startAt)}
           </Text>
         </View>
-        <Text style={[styles.eventMeta, {color: occurrence.color}]}>
-          {isWorkout ? 'Workout schedule' : occurrence.eventType}
+        <Text style={[styles.eventMeta, {color: EVENT_BLUE}]}>
+          {occurrence.eventType}
           {occurrence.event?.recurrence !== 'none' ? ` · ${occurrence.event?.recurrence}` : ''}
         </Text>
         {occurrence.description ? <Text style={[styles.eventDescription, {color: t.muted}]} numberOfLines={2}>{occurrence.description}</Text> : null}
       </View>
-      {isWorkout ? (
-        <Pressable accessibilityLabel="Edit workout reminder" onPress={onReminder} hitSlop={8} style={styles.iconButton}>
-          <Ionicons name="notifications-outline" size={19} color={t.muted} />
-        </Pressable>
-      ) : (
-        <Pressable accessibilityLabel="Edit calendar event" onPress={onEdit} hitSlop={8} style={styles.iconButton}>
-          <Ionicons name="create-outline" size={19} color={t.muted} />
-        </Pressable>
-      )}
-    </View>
+      <Ionicons name="create-outline" size={19} color={t.muted} />
+    </Pressable>
   );
 }
 
@@ -231,38 +219,6 @@ function AttendanceBadge({status}: {status: AttendanceStatus}) {
     <View style={[styles.statusBadge, {backgroundColor: `${STATUS_COLORS[status]}20`}]}>
       <Text style={{color: STATUS_COLORS[status], fontWeight: '700', fontSize: 12}}>{label}</Text>
     </View>
-  );
-}
-
-function AttendanceSummaryCard({month, counts, workedMinutes}: {
-  month: string;
-  counts: Record<AttendanceStatus, number>;
-  workedMinutes: number;
-}) {
-  const t = useTheme();
-  return (
-    <Card>
-      <View style={styles.rowBetween}>
-        <View style={{gap: 3}}>
-          <Text style={[styles.sectionTitle, {color: t.text}]}>Attendance summary · {month}</Text>
-          <Text style={[styles.mutedText, {color: t.muted}]}>Attendance is shown on calendar dates.</Text>
-        </View>
-      </View>
-      <View style={styles.attendanceSummary}>
-        {ATTENDANCE_STATUSES.map(item => (
-          <View key={item.id} style={styles.summaryItem}>
-            <View style={[styles.statusDot, {backgroundColor: STATUS_COLORS[item.id]}]} />
-            <Text style={[styles.mutedText, {color: t.muted}]}>{item.label}</Text>
-            <Text style={[styles.summaryCount, {color: t.text}]}>{counts[item.id]}</Text>
-          </View>
-        ))}
-        <View style={styles.summaryItem}>
-          <Ionicons name="time-outline" size={13} color={t.accent} />
-          <Text style={[styles.mutedText, {color: t.muted}]}>Worked</Text>
-          <Text style={[styles.summaryCount, {color: t.text}]}>{minutesLabel(workedMinutes)}</Text>
-        </View>
-      </View>
-    </Card>
   );
 }
 
@@ -282,36 +238,30 @@ function EmptyState({title, description, icon = 'calendar-outline'}: {
 }
 
 export default function CalendarPage() {
-  const {section: routeSection, preset, seed, routineId, routineName} = useLocalSearchParams<{
+  const {section: routeSection, preset, seed} = useLocalSearchParams<{
     section?: string;
     preset?: string;
     seed?: string;
-    routineId?: string;
-    routineName?: string;
   }>();
   const initialSection: Section = routeSection === 'attendance'
     ? 'calendar'
-    : routeSection === 'dashboard' || routeSection === 'automation' || routeSection === 'workout' || routeSection === 'salary'
+    : routeSection === 'dashboard' || routeSection === 'workout' || routeSection === 'automation' || routeSection === 'salary'
     ? routeSection
     : 'calendar';
   return (
     <CalendarContent
-      key={JSON.stringify([initialSection, preset, seed, routineId, routineName])}
+      key={JSON.stringify([initialSection, preset, seed])}
       initialSection={initialSection}
       preset={preset}
       seed={seed}
-      routineId={routineId}
-      routineName={routineName}
     />
   );
 }
 
-function CalendarContent({initialSection, preset, seed, routineId, routineName}: {
+function CalendarContent({initialSection, preset, seed}: {
   initialSection: Section;
   preset?: string;
   seed?: string;
-  routineId?: string;
-  routineName?: string;
 }) {
   const t = useTheme();
   const router = useRouter();
@@ -337,8 +287,6 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const [selectedDate, setSelectedDate] = useState(todayInManila());
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
-  const [schedules, setSchedules] = useState<WorkoutCalendarSchedule[]>([]);
-  const [sessions, setSessions] = useState<WorkoutSession[]>([]);
   const [reminders, setReminders] = useState<EventReminder[]>([]);
   const [calendarCacheLoadedKey, setCalendarCacheLoadedKey] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -346,10 +294,7 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
   const [filter, setFilter] = useState<Record<typeof EVENT_FILTERS[number], boolean>>({
-    Personal: true,
-    Work: true,
-    Workout: true,
-    Reminder: true,
+    Personal: true, Work: true, Reminder: true,
   });
   const [eventEditorVisible, setEventEditorVisible] = useState(false);
   const [eventDraft, setEventDraft] = useState<EventDraft | null>(null);
@@ -357,14 +302,7 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const [attendanceEditorVisible, setAttendanceEditorVisible] = useState(false);
   const [attendanceDraft, setAttendanceDraft] = useState<AttendanceDraft | null>(null);
   const [attendanceSaving, setAttendanceSaving] = useState(false);
-  const [reminderSchedule, setReminderSchedule] = useState<WorkoutCalendarSchedule | null>(null);
-  const [scheduleReminderDraft, setScheduleReminderDraft] = useState<ScheduleReminderDraft>({
-    enabled: false,
-    offset: 0,
-    browserNotifications: false,
-  });
   const {height: windowHeight} = useWindowDimensions();
-  const [scheduleReminderSaving, setScheduleReminderSaving] = useState(false);
   const [fabOpen, setFabOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const DRAWER_WIDTH = 176;
@@ -419,7 +357,6 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const handleIconStyle = useAnimatedStyle(() => ({
     transform: [{rotate: `${drawerProgress.get() * 180}deg`}],
   }));
-  const [scheduleReminderVisible, setScheduleReminderVisible] = useState(false);
   const [nowTimestamp, setNowTimestamp] = useState(0);
   const today = todayInManila();
 
@@ -434,8 +371,6 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
     if (!userId) {
       setEvents([]);
       setAttendance([]);
-      setSchedules([]);
-      setSessions([]);
       setReminders([]);
       setLoading(false);
       return;
@@ -449,16 +384,12 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
         const parsed: unknown = cached ? JSON.parse(cached) : null;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const snapshot = parsed as Record<string, unknown>;
-          setEvents(Array.isArray(snapshot.events) ? snapshot.events as CalendarEvent[] : []);
+          setEvents(cachedCalendarEvents(snapshot.events));
           setAttendance(Array.isArray(snapshot.attendance) ? snapshot.attendance as AttendanceRecord[] : []);
-          setSchedules(Array.isArray(snapshot.schedules) ? snapshot.schedules as WorkoutCalendarSchedule[] : []);
-          setSessions(Array.isArray(snapshot.sessions) ? snapshot.sessions as WorkoutSession[] : []);
           setReminders(Array.isArray(snapshot.reminders) ? snapshot.reminders as EventReminder[] : []);
         } else {
           setEvents([]);
           setAttendance([]);
-          setSchedules([]);
-          setSessions([]);
           setReminders([]);
         }
         setCalendarCacheLoadedKey(calendarCacheKey);
@@ -466,8 +397,6 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
       } catch (error) {
         setEvents([]);
         setAttendance([]);
-        setSchedules([]);
-        setSessions([]);
         setReminders([]);
         setLoadError(offline === true ? '' : err(error));
       } finally {
@@ -477,31 +406,22 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
       return;
     }
     try {
-      const [eventResult, attendanceResult, scheduleResult, sessionResult, reminderResult] = await Promise.all([
+      const [eventResult, attendanceResult, reminderResult] = await Promise.all([
         calendarAllowed
-          ? supabase.from('calendar_events').select('*').eq('owner_id', userId).order('start_at')
+          ? supabase.from('calendar_events').select('*').eq('owner_id', userId).neq('event_type', 'Workout').order('start_at')
           : Promise.resolve(null),
         calendarAllowed
           ? supabase.from('attendance_records').select('*').eq('owner_id', userId).order('work_date', {ascending: false}).limit(1500)
-          : Promise.resolve(null),
-        workoutsAllowed
-          ? supabase.from('workout_schedules').select('*').eq('owner_id', userId).order('next_reminder_at')
-          : Promise.resolve(null),
-        workoutsAllowed
-          ? supabase.from('workout_sessions').select('id,plan_id,routine_name,status,started_at,completed_at,duration_seconds')
-            .eq('owner_id', userId).order('started_at', {ascending: false}).limit(1000)
           : Promise.resolve(null),
         calendarAllowed
           ? supabase.from('event_reminders').select('id,event_id,offset_minutes,enabled').eq('owner_id', userId)
           : Promise.resolve(null),
       ]);
-      for (const result of [eventResult, attendanceResult, scheduleResult, sessionResult, reminderResult]) {
+      for (const result of [eventResult, attendanceResult, reminderResult]) {
         if (result?.error) throw result.error;
       }
       setEvents((eventResult?.data ?? []) as CalendarEvent[]);
       setAttendance((attendanceResult?.data ?? []) as AttendanceRecord[]);
-      setSchedules((scheduleResult?.data ?? []) as WorkoutCalendarSchedule[]);
-      setSessions((sessionResult?.data ?? []) as WorkoutSession[]);
       setReminders((reminderResult?.data ?? []) as EventReminder[]);
       setCalendarCacheLoadedKey(calendarCacheKey);
       setActionError('');
@@ -512,10 +432,8 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
         const parsed: unknown = cached ? JSON.parse(cached) : null;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           const snapshot = parsed as Record<string, unknown>;
-          setEvents(Array.isArray(snapshot.events) ? snapshot.events as CalendarEvent[] : []);
+          setEvents(cachedCalendarEvents(snapshot.events));
           setAttendance(Array.isArray(snapshot.attendance) ? snapshot.attendance as AttendanceRecord[] : []);
-          setSchedules(Array.isArray(snapshot.schedules) ? snapshot.schedules as WorkoutCalendarSchedule[] : []);
-          setSessions(Array.isArray(snapshot.sessions) ? snapshot.sessions as WorkoutSession[] : []);
           setReminders(Array.isArray(snapshot.reminders) ? snapshot.reminders as EventReminder[] : []);
           setCalendarCacheLoadedKey(calendarCacheKey);
         }
@@ -526,13 +444,13 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
       setLoading(false);
       setRefreshing(false);
     }
-  }, [calendarAllowed, calendarCacheKey, offline, workoutsAllowed, userId]);
+  }, [calendarAllowed, calendarCacheKey, offline, userId]);
 
   useEffect(() => {
     if (!calendarCacheKey || calendarCacheLoadedKey !== calendarCacheKey) return;
-    AsyncStorage.setItem(calendarCacheKey, JSON.stringify({events, attendance, schedules, sessions, reminders}))
+    AsyncStorage.setItem(calendarCacheKey, JSON.stringify({events, attendance, reminders}))
       .catch(error => Alert.alert('Could not save calendar for offline use', err(error)));
-  }, [attendance, calendarCacheKey, calendarCacheLoadedKey, events, reminders, schedules, sessions]);
+  }, [attendance, calendarCacheKey, calendarCacheLoadedKey, events, reminders]);
 
   useEffect(() => {
     const timer = setTimeout(() => void loadData(), 0);
@@ -546,26 +464,19 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
   const gridDays = useMemo(() => monthGridDays(selectedDate), [selectedDate]);
   const occurrenceResult = useMemo(() => {
     try {
-      return {occurrences: occurrencesForDates(gridDays, events, schedules), error: ''};
+      return {occurrences: occurrencesForDates(gridDays, events), error: ''};
     } catch (error) {
       return {occurrences: [] as CalendarOccurrence[], error: err(error)};
     }
-  }, [gridDays, events, schedules]);
+  }, [gridDays, events]);
   const {first: firstOfMonth, last: lastOfMonth} = monthDateRange(selectedDate);
   const monthOccurrencesResult = useMemo(() => {
     try {
-      return {occurrences: occurrencesForDates(dateList(firstOfMonth, lastOfMonth), events, schedules), error: ''};
+      return {occurrences: occurrencesForDates(dateList(firstOfMonth, lastOfMonth), events), error: ''};
     } catch (error) {
       return {occurrences: [] as CalendarOccurrence[], error: err(error)};
     }
-  }, [events, firstOfMonth, lastOfMonth, schedules]);
-  const upcomingOccurrencesResult = useMemo(() => {
-    try {
-      return {occurrences: occurrencesForDates(dateList(today, addDateDays(today, 13)), events, schedules), error: ''};
-    } catch (error) {
-      return {occurrences: [] as CalendarOccurrence[], error: err(error)};
-    }
-  }, [events, schedules, today]);
+  }, [events, firstOfMonth, lastOfMonth]);
   const reminderResult = useMemo(() => {
     try {
       const now = new Date(nowTimestamp);
@@ -584,46 +495,17 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
           description: reminder.offset_minutes ? `${reminder.offset_minutes} minutes before` : 'At event time',
         });
       }
-      for (const schedule of schedules) {
-        if (!schedule.enabled || !schedule.reminder_enabled) continue;
-        const at = new Date(nextWorkoutOccurrence(schedule, now).getTime() - schedule.reminder_offset_minutes * 60000);
-        results.push({
-          id: schedule.id,
-          title: schedule.routine_name,
-          at,
-          description: 'Workout schedule',
-        });
-      }
       return {items: results.sort((a, b) => a.at.getTime() - b.at.getTime()).slice(0, 5), error: ''};
     } catch (error) {
       return {items: [] as ReminderItem[], error: err(error)};
     }
-  }, [events, nowTimestamp, reminders, schedules]);
-  const relevantError = occurrenceResult.error || monthOccurrencesResult.error
-    || upcomingOccurrencesResult.error || reminderResult.error;
+  }, [events, nowTimestamp, reminders]);
+  const relevantError = occurrenceResult.error || monthOccurrencesResult.error || reminderResult.error;
   const upcomingReminders = reminderResult.items;
   const selectedOccurrences = occurrenceResult.occurrences.filter(item => item.id.endsWith(`:${selectedDate}`))
     .filter(item => filter[item.eventType]);
-  const todayOccurrences = upcomingOccurrencesResult.occurrences.filter(item => item.id.endsWith(`:${today}`));
+  const todayOccurrences = occurrenceResult.occurrences.filter(item => item.id.endsWith(`:${today}`));
   const attendanceByDate = useMemo(() => new Map(attendance.map(item => [item.work_date, item])), [attendance]);
-  const monthAttendance = attendance.filter(item => item.work_date >= firstOfMonth && item.work_date <= lastOfMonth);
-  const workedMinutes = monthAttendance.reduce((sum, item) => sum + item.worked_minutes, 0);
-  const attendanceCounts = ATTENDANCE_STATUSES.reduce((counts, item) => {
-    counts[item.id] = monthAttendance.filter(record => record.status === item.id).length;
-    return counts;
-  }, {} as Record<AttendanceStatus, number>);
-  const monthWorkoutOccurrences = monthOccurrencesResult.occurrences.filter(item => item.source === 'workout');
-  const workoutOutcomes = monthWorkoutOccurrences.reduce((result, occurrence) => {
-    const session = sessions.find(item =>
-      dateKeyForInstant(item.started_at) === dateKeyForInstant(occurrence.startAt)
-      && (item.plan_id && occurrence.schedule?.plan_id
-        ? item.plan_id === occurrence.schedule.plan_id
-        : item.routine_name === occurrence.title),
-    );
-    if (session?.status === 'completed') result.completed += 1;
-    else if (Date.parse(occurrence.startAt) < nowTimestamp) result.missed += 1;
-    return result;
-  }, {completed: 0, missed: 0});
   const openNewEvent = (date = selectedDate) => {
     setSelectedDate(date);
     setEventDraft(newEventDraft(date));
@@ -646,20 +528,6 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
     setAttendanceDraft(attendanceToDraft(attendanceByDate.get(date)));
     setAttendanceEditorVisible(true);
   };
-  const openScheduleReminder = (schedule: WorkoutCalendarSchedule) => {
-    if (offline !== false) {
-      Alert.alert('Offline', 'Workout reminder changes are only available while online.');
-      return;
-    }
-    setReminderSchedule(schedule);
-    setScheduleReminderDraft({
-      enabled: schedule.reminder_enabled,
-      offset: schedule.reminder_offset_minutes,
-      browserNotifications: schedule.browser_notifications,
-    });
-    setScheduleReminderVisible(true);
-  };
-
   const saveEvent = async (draft: EventDraft) => {
     if (!userId) return;
     const title = draft.title.trim();
@@ -728,14 +596,20 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
         const event: CalendarEvent = eventPayload;
         let reminder: EventReminder | null = null;
         if (draft.reminderOffset !== null) {
-          reminder = {
+          const reminderPayload = {
             id: createOfflineId(),
             owner_id: userId,
             event_id: id,
             offset_minutes: draft.reminderOffset,
             enabled: true,
           };
-          offlineChanges.push({kind: 'event_reminder', payload: reminder});
+          offlineChanges.push({kind: 'event_reminder', payload: reminderPayload});
+          reminder = {
+            id: reminderPayload.id,
+            event_id: reminderPayload.event_id,
+            offset_minutes: reminderPayload.offset_minutes,
+            enabled: reminderPayload.enabled,
+          };
         }
         await enqueueOfflineCreates(authUserId, userId, offlineChanges);
         setEvents(current => [...current, event].sort((a, b) => Date.parse(a.start_at) - Date.parse(b.start_at)));
@@ -899,34 +773,8 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
     }
   };
 
-  const requestNotificationPermission = async () => false;
-
-  const saveScheduleReminder = async (draft: ScheduleReminderDraft) => {
-    if (offline !== false) {
-      Alert.alert('Offline', 'Workout reminder changes are only available while online.');
-      return;
-    }
-    if (!userId || !reminderSchedule) return;
-    setScheduleReminderSaving(true);
-    try {
-      const {error} = await supabase.from('workout_schedules').update({
-        reminder_enabled: draft.enabled,
-        reminder_offset_minutes: draft.offset,
-        browser_notifications: false,
-      }).eq('id', reminderSchedule.id).eq('owner_id', userId);
-      if (error) throw error;
-      setScheduleReminderVisible(false);
-      setReminderSchedule(null);
-      await loadData(true);
-    } catch (error) {
-      setActionError(`Could not update workout reminder: ${err(error)}`);
-    } finally {
-      setScheduleReminderSaving(false);
-    }
-  };
-
   const selectedAttendance = attendanceByDate.get(selectedDate);
-  const embeddedSection = section === 'workout' || section === 'salary';
+  const embeddedSection = section === 'salary' || section === 'workout';
   const calendarSection = !embeddedSection;
   const noModuleAccess = !calendarAllowed && !workoutsAllowed && !iotAllowed && !salaryAllowed;
   if (noModuleAccess) {
@@ -960,10 +808,8 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
         </View>
       ) : null}
 
-      {section === 'workout' ? (
-        <WorkoutPage embedded initialRoutineId={routineId} initialRoutineName={routineName} />
-      ) : null}
       {section === 'salary' ? <SalaryPage embedded /> : null}
+      {section === 'workout' ? <WorkoutModule embedded /> : null}
       {calendarSection && loading && !events.length && !attendance.length ? (
         <View style={styles.loading}><ActivityIndicator color={PURPLE} /><Text style={{color: t.muted}}>Loading your calendar…</Text></View>
       ) : calendarSection ? (
@@ -988,51 +834,15 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
               </View>
               {todayOccurrences.length ? todayOccurrences.map(item => (
                 <EventRow key={item.id} occurrence={item}
-                  onEdit={() => item.event && openEditEvent(item.event)}
-                  onReminder={() => item.schedule && openScheduleReminder(item.schedule)} />
-              )) : <EmptyState title="Nothing scheduled today" description="Your calendar events and workout schedules will appear here." />}
-
-              <View style={styles.statGrid}>
-                <Card style={styles.statCard}>
-                  <Text style={[styles.statNumber, {color: PURPLE}]}>{attendanceCounts.present + attendanceCounts.late}</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>Days present / late</Text>
-                </Card>
-                <Card style={styles.statCard}>
-                  <Text style={[styles.statNumber, {color: PURPLE}]}>{minutesLabel(workedMinutes)}</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>Worked this month</Text>
-                </Card>
-                <Card style={styles.statCard}>
-                  <Text style={[styles.statNumber, {color: '#22C55E'}]}>{workoutOutcomes.completed}</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>Workouts completed</Text>
-                </Card>
-                <Card style={styles.statCard}>
-                  <Text style={[styles.statNumber, {color: '#F59E0B'}]}>{workoutOutcomes.missed}</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>Workout schedules missed</Text>
-                </Card>
-              </View>
-
-              <Card>
-                <View style={styles.rowBetween}>
-                  <Text style={[styles.sectionTitle, {color: t.text}]}>Monthly attendance</Text>
-                  <Text style={[styles.mutedText, {color: t.muted}]}>{monthLabel(selectedDate)}</Text>
-                </View>
-                <View style={styles.attendanceSummary}>
-                  {ATTENDANCE_STATUSES.map(item => (
-                    <View key={item.id} style={styles.summaryItem}>
-                      <View style={[styles.statusDot, {backgroundColor: STATUS_COLORS[item.id]}]} />
-                      <Text style={[styles.mutedText, {color: t.muted}]}>{item.label}</Text>
-                      <Text style={[styles.summaryCount, {color: t.text}]}>{attendanceCounts[item.id]}</Text>
-                    </View>
-                  ))}
-                </View>
-              </Card>
+                  onEdit={() => item.event && openEditEvent(item.event)} />
+              )) : <EmptyState title="Nothing scheduled today" description="Your calendar events will appear here." />}
 
               <Card>
                 <View style={styles.rowBetween}>
                   <View style={{flex: 1, gap: 3}}>
-                    <Text style={[styles.sectionTitle, {color: t.text}]}>Reminders & workout logs</Text>
+                    <Text style={[styles.sectionTitle, {color: t.text}]}>Calendar reminders</Text>
                     <Text style={[styles.mutedText, {color: t.muted}]}>
-                      {upcomingReminders.length} upcoming reminder{upcomingReminders.length === 1 ? '' : 's'} · {sessions.filter(item => item.status === 'completed').length} completed workouts
+                      {upcomingReminders.length} upcoming reminder{upcomingReminders.length === 1 ? '' : 's'}
                     </Text>
                   </View>
                   <ActionButton label="Notifications" icon="notifications-outline" secondary compact
@@ -1079,8 +889,8 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
                     const isOutside = date.slice(0, 7) !== selectedDate.slice(0, 7);
                     const selected = date === selectedDate;
                     const isToday = date === today;
-                    const dateOccurrences = occurrenceResult.occurrences.filter(item => item.id.endsWith(`:${date}`)
-                      && filter[item.eventType]);
+                    const dateOccurrences = occurrenceResult.occurrences.filter(item =>
+                      item.id.endsWith(`:${date}`) && filter[item.eventType]);
                     const record = attendanceByDate.get(date);
                     return (
                       <Pressable key={date} accessibilityRole="button" accessibilityLabel={`${date}${record ? `, ${record.status}` : ''}`}
@@ -1088,26 +898,22 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
                         style={[
                           styles.monthDay,
                           {
-                            borderColor: selected ? t.accent : isToday ? t.line : 'transparent',
-                            backgroundColor: selected ? withAlpha(t.accent, 0.18) : 'transparent',
+                            borderColor: record ? STATUS_COLORS[record.status] : selected ? t.accent : isToday ? t.line : 'transparent',
+                            backgroundColor: record
+                              ? withAlpha(STATUS_COLORS[record.status], selected ? 0.32 : 0.2)
+                              : selected ? withAlpha(t.accent, 0.18) : 'transparent',
                           },
                         ]}>
-                        <Text style={{color: isOutside ? t.muted : selected ? t.accent : t.text, fontWeight: selected || isToday ? '800' : '500', fontSize: 13}}>{dayNumber(date)}</Text>
+                        <Text style={{color: record ? STATUS_COLORS[record.status] : isOutside ? t.muted : selected ? t.accent : t.text, fontWeight: selected || isToday || Boolean(record) ? '800' : '500', fontSize: 13}}>{dayNumber(date)}</Text>
                         <View style={styles.dotsRow}>
-                          {dateOccurrences.slice(0, 3).map(item => <View key={item.id} style={[styles.eventDot, {backgroundColor: item.color}]} />)}
-                          {dateOccurrences.length > 3 ? <Text style={{color: t.muted, fontSize: 9}}>+{dateOccurrences.length - 3}</Text> : null}
+                          {dateOccurrences.length > 0 ? <View style={[styles.eventDot, {backgroundColor: dateOccurrences[0].color}]} /> : null}
+                          {dateOccurrences.length > 1 ? <Text style={{color: dateOccurrences[0].color, fontSize: 9, fontWeight: '700'}}>{dateOccurrences.length}+</Text> : null}
                         </View>
-                        {record ? <View style={[styles.attendanceDot, {backgroundColor: STATUS_COLORS[record.status]}]} /> : null}
                       </Pressable>
                     );
                   })}
                 </View>
               </Card>
-              <AttendanceSummaryCard
-                month={monthLabel(selectedDate)}
-                counts={attendanceCounts}
-                workedMinutes={workedMinutes}
-              />
               <Card>
                 <View style={styles.rowBetween}>
                   <View style={{gap: 5}}>
@@ -1140,10 +946,8 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
               </View>
               {selectedOccurrences.length ? selectedOccurrences.map(item => (
                 <EventRow key={item.id} occurrence={item}
-                  onEdit={() => item.event && openEditEvent(item.event)}
-                  onReminder={() => item.schedule && openScheduleReminder(item.schedule)} />
-              )) : <EmptyState title="No events on this date" description="Add an event or workout schedule to see it here." />}
-              <Text style={[styles.hint, {color: t.muted}]}>Workout schedules are displayed from Home Workout records and are not copied into calendar events.</Text>
+                  onEdit={() => item.event && openEditEvent(item.event)} />
+              )) : <EmptyState title="No events on this date" description="Add an event to see it here." />}
               {monthOccurrencesResult.occurrences.some(item => item.event?.recurrence !== 'none') ? (
                 <Text style={[styles.hint, {color: t.muted}]}>Editing or deleting a repeating event applies to its entire series.</Text>
               ) : null}
@@ -1276,7 +1080,7 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
               ['automation', 'Automation', 'flash-outline'],
               ['salary', 'Salary', 'wallet-outline'],
               ['dashboard', 'Overview', 'grid-outline'],
-            ] as [Section, string, React.ComponentProps<typeof Ionicons>['name']][])
+            ] as ['calendar' | 'workout' | 'automation' | 'salary' | 'dashboard', string, React.ComponentProps<typeof Ionicons>['name']][])
               .filter(([id]) => id === 'dashboard'
                 || id === 'calendar' && calendarAllowed
                 || id === 'workout' && workoutsAllowed
@@ -1290,8 +1094,8 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
                   accessibilityRole="button"
                   onPress={() => {
                     setFabOpen(false);
-                    setSection(id);
                     setDrawer(false);
+                    setSection(id);
                   }}
                   style={[
                     styles.drawerItem,
@@ -1324,11 +1128,6 @@ function CalendarContent({initialSection, preset, seed, routineId, routineName}:
         <AttendanceEditor visible date={selectedDate} initial={attendanceDraft} saving={attendanceSaving}
           onClose={() => setAttendanceEditorVisible(false)} onSave={draft => void saveAttendance(draft)}
           onDelete={selectedAttendance ? deleteAttendance : undefined} />
-      ) : null}
-      {scheduleReminderVisible && reminderSchedule ? (
-        <WorkoutReminderEditor visible schedule={reminderSchedule} initial={scheduleReminderDraft}
-          saving={scheduleReminderSaving} onClose={() => setScheduleReminderVisible(false)}
-          onSave={draft => void saveScheduleReminder(draft)} onPermission={requestNotificationPermission} />
       ) : null}
     </SafeAreaView>
   );

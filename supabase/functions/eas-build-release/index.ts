@@ -1,9 +1,15 @@
 import {createClient} from 'npm:@supabase/supabase-js@2';
-import {readAndroidApkMetadata} from '../_shared/apkManifest.ts';
-import {createPresignedUrl} from '../_shared/momentR2.ts';
+import {sha256} from 'npm:@noble/hashes@1.8.0/sha2.js';
+import {readAndroidApkMetadataFromRanges} from '../_shared/apkManifest.ts';
+import {
+  createPresignedUrl,
+  deleteR2Object,
+  readR2ObjectRange,
+  uploadR2ObjectMultipart,
+} from '../_shared/momentR2.ts';
 
-const WEBHOOK_BODY_LIMIT = 64 * 1024;
-const APK_LIMIT = 100 * 1024 * 1024;
+const WEBHOOK_BODY_LIMIT = 1024 * 1024;
+const APK_LIMIT = 200 * 1024 * 1024;
 const APK_CONTENT_TYPE = 'application/vnd.android.package-archive';
 const encoder = new TextEncoder();
 
@@ -63,14 +69,26 @@ Deno.serve(async request => {
   }
 
   const contentLength = Number(request.headers.get('content-length') ?? 0);
-  if (contentLength > WEBHOOK_BODY_LIMIT) return jsonResponse({error: 'Webhook payload is too large.'}, 413);
+  if (contentLength > WEBHOOK_BODY_LIMIT) {
+    console.warn('EAS webhook payload exceeds the configured request limit.', {
+      contentLength,
+      limit: WEBHOOK_BODY_LIMIT,
+    });
+    return jsonResponse({error: 'Webhook payload is too large.'}, 413);
+  }
 
   const rawBody = await request.text();
-  if (encoder.encode(rawBody).byteLength > WEBHOOK_BODY_LIMIT) {
+  const bodyLength = encoder.encode(rawBody).byteLength;
+  if (bodyLength > WEBHOOK_BODY_LIMIT) {
+    console.warn('EAS webhook payload exceeds the configured request limit.', {
+      contentLength: bodyLength,
+      limit: WEBHOOK_BODY_LIMIT,
+    });
     return jsonResponse({error: 'Webhook payload is too large.'}, 413);
   }
   const signature = request.headers.get('expo-signature') ?? '';
   if (!await verifySignature(rawBody, signature, secret)) {
+    console.warn('EAS webhook signature verification failed.');
     return jsonResponse({error: 'Invalid EAS webhook signature.'}, 401);
   }
 
@@ -143,24 +161,68 @@ Deno.serve(async request => {
   const artifactResponse = await fetch(parsedArtifactUrl);
   if (!artifactResponse.ok) return jsonResponse({error: 'Could not download the EAS build artifact.'}, 502);
   const artifactLength = Number(artifactResponse.headers.get('content-length') ?? 0);
-  if (artifactLength > APK_LIMIT) return jsonResponse({error: 'APK exceeds the release size limit.'}, 413);
+  if (!Number.isSafeInteger(artifactLength) || artifactLength < 4) {
+    return jsonResponse({error: 'EAS artifact size is missing or invalid.'}, 502);
+  }
+  if (artifactLength > APK_LIMIT) {
+    console.warn('EAS APK artifact exceeds the configured release size limit.', {
+      artifactLength,
+      limit: APK_LIMIT,
+    });
+    return jsonResponse({error: 'APK exceeds the release size limit.'}, 413);
+  }
 
-  const apk = new Uint8Array(await artifactResponse.arrayBuffer());
+  const runtimeVersion = typeof metadata.runtimeVersion === 'string' && metadata.runtimeVersion.trim()
+    ? metadata.runtimeVersion.trim()
+    : appVersion;
+  const storagePath = `app-releases/${buildId}.apk`;
+  const source = artifactResponse.body;
+  if (!source) return jsonResponse({error: 'EAS artifact response has no download stream.'}, 502);
+  const hash = sha256.create();
+  const apkHeader = new Uint8Array(4);
+  let apkHeaderLength = 0;
+  let receivedBytes = 0;
+  try {
+    await uploadR2ObjectMultipart({
+      objectKey: storagePath,
+      body: source,
+      contentType: APK_CONTENT_TYPE,
+      expectedSize: artifactLength,
+      onPart(part) {
+        receivedBytes += part.byteLength;
+        hash.update(part);
+        const headerBytes = Math.min(apkHeader.byteLength - apkHeaderLength, part.byteLength);
+        apkHeader.set(part.subarray(0, headerBytes), apkHeaderLength);
+        apkHeaderLength += headerBytes;
+      },
+    });
+  } catch (error) {
+    console.error('EAS APK upload to R2 failed.', {
+      errorType: error instanceof Error ? error.name : typeof error,
+    });
+    return jsonResponse({error: 'Could not store the APK release.'}, 502);
+  }
+
   if (
-    apk.byteLength < 4
-    || apk.byteLength > APK_LIMIT
-    || apk[0] !== 0x50
-    || apk[1] !== 0x4b
-    || apk[2] !== 0x03
-    || apk[3] !== 0x04
+    receivedBytes !== artifactLength
+    || apkHeader[0] !== 0x50
+    || apkHeader[1] !== 0x4b
+    || apkHeader[2] !== 0x03
+    || apkHeader[3] !== 0x04
   ) {
+    await deleteR2Object(storagePath);
     return jsonResponse({error: 'Downloaded artifact is not a valid APK file.'}, 422);
   }
 
-  let actualApk: Awaited<ReturnType<typeof readAndroidApkMetadata>>;
+  const checksumHex = Array.from(hash.digest(), value => value.toString(16).padStart(2, '0')).join('');
+  let actualApk: Awaited<ReturnType<typeof readAndroidApkMetadataFromRanges>>;
   try {
-    actualApk = await readAndroidApkMetadata(apk);
+    actualApk = await readAndroidApkMetadataFromRanges(
+      artifactLength,
+      (start, end) => readR2ObjectRange(storagePath, start, end),
+    );
   } catch (manifestError) {
+    await deleteR2Object(storagePath);
     return jsonResponse({
       error: manifestError instanceof Error ? manifestError.message : 'APK manifest validation failed.',
     }, 422);
@@ -170,29 +232,11 @@ Deno.serve(async request => {
     || actualApk.versionName !== appVersion
     || actualApk.versionCode !== buildNumber
   ) {
+    await deleteR2Object(storagePath);
     return jsonResponse({error: 'APK manifest does not match the successful EAS build metadata.'}, 422);
   }
-  const runtimeVersion = typeof metadata.runtimeVersion === 'string' && metadata.runtimeVersion.trim()
-    ? metadata.runtimeVersion.trim()
-    : appVersion;
-  const checksum = await crypto.subtle.digest('SHA-256', apk);
-  const sha256 = Array.from(new Uint8Array(checksum), value => value.toString(16).padStart(2, '0')).join('');
+
   const publishedAt = new Date().toISOString();
-
-  const storagePath = `app-releases/${buildId}.apk`;
-  const uploadUrl = await createPresignedUrl({
-    method: 'PUT',
-    objectKey: storagePath,
-    expiresInSeconds: 900,
-    contentType: APK_CONTENT_TYPE,
-  });
-  const uploadResponse = await fetch(uploadUrl, {
-    method: 'PUT',
-    headers: {'Content-Type': APK_CONTENT_TYPE},
-    body: apk,
-  });
-  if (!uploadResponse.ok) return jsonResponse({error: 'Could not store the APK release.'}, 502);
-
   const releaseNotes = typeof metadata.message === 'string' ? metadata.message.trim().slice(0, 500) : '';
   const {error: insertError} = await supabase.from('app_releases').insert({
     eas_build_id: buildId,
@@ -206,17 +250,21 @@ Deno.serve(async request => {
     version_code: actualApk.versionCode,
     runtime_version: runtimeVersion,
     apk_path: storagePath,
-    apk_size: apk.byteLength,
-    sha256,
+    apk_size: artifactLength,
+    sha256: checksumHex,
     min_sdk_version: actualApk.minSdkVersion,
     is_mandatory: false,
     is_published: true,
     published_at: publishedAt,
   });
   if (insertError?.code === '23505') {
+    await deleteR2Object(storagePath);
     return jsonResponse({ignored: true, reason: 'Build number was already published.'}, 202);
   }
-  if (insertError) return jsonResponse({error: 'Could not publish the APK release.'}, 503);
+  if (insertError) {
+    await deleteR2Object(storagePath);
+    return jsonResponse({error: 'Could not publish the APK release.'}, 503);
+  }
 
   return jsonResponse({published: true}, 201);
 });

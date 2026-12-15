@@ -52,6 +52,29 @@ assert.equal(calendar.eventOccurrenceOnDate(event, '2026-03-09').startAt, '2026-
 assert.equal(calendar.eventOccurrenceOnDate(event, '2026-03-10'), null);
 assert.equal(calendar.eventOccurrenceOnDate(event, '2026-04-06'), null);
 
+const monthlyEvent = {
+  ...event,
+  start_at: automation.parseManila('2026-01-31 09:00'),
+  end_at: automation.parseManila('2026-01-31 10:00'),
+  recurrence: 'monthly',
+  recurrence_until: null,
+  color: '#22C55E',
+};
+assert.equal(calendar.eventOccurrenceOnDate(monthlyEvent, '2026-02-28').color, '#22C55E');
+assert.ok(calendar.eventOccurrenceOnDate(monthlyEvent, '2026-03-31'));
+assert.equal(calendar.eventOccurrenceOnDate(monthlyEvent, '2026-03-30'), null);
+
+const yearlyLeapDayEvent = {
+  ...event,
+  start_at: automation.parseManila('2024-02-29 09:00'),
+  end_at: automation.parseManila('2024-02-29 10:00'),
+  recurrence: 'yearly',
+  recurrence_until: null,
+};
+assert.ok(calendar.eventOccurrenceOnDate(yearlyLeapDayEvent, '2025-02-28'));
+assert.ok(calendar.eventOccurrenceOnDate(yearlyLeapDayEvent, '2028-02-29'));
+assert.equal(calendar.eventOccurrenceOnDate(yearlyLeapDayEvent, '2025-02-27'), null);
+
 const multiday = {
   ...event,
   recurrence: 'none',
@@ -89,5 +112,7 @@ for (const table of ['calendar_events', 'attendance_records', 'event_reminders']
 }
 assert.match(migration, /claim_calendar_reminder/);
 assert.match(migration, /claim_workout_schedule_reminder/);
+const recurrenceMigration = fs.readFileSync(path.join(__dirname, '../supabase/040.sql'), 'utf8');
+assert.match(recurrenceMigration, /'monthly', 'yearly'/);
 
 console.log('Calendar recurrence, Manila dates, attendance math, and reminder migration passed.');

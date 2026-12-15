@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {ActivityIndicator, KeyboardAvoidingView, Platform, SafeAreaView, ScrollView, Text, View} from 'react-native';
 import {router, useLocalSearchParams} from 'expo-router';
 import {useAuth} from '../contexts/AppContext';
+import {PinInput} from '../components/PinInput';
 import {useTheme, Txt, Card, Button, Field, styles, err} from '../components/ui';
 import {supabase} from '../lib/supabase';
 
@@ -18,7 +19,8 @@ function isValidEmail(value: string) {
 export default function ResetPasswordPage() {
   const params = useLocalSearchParams<{email?: string | string[]; mode?: string | string[]}>();
   const queryEmail = typeof params.email === 'string' ? params.email : '';
-  const otpMode = params.mode === 'otp';
+  const pinResetMode = params.mode === 'salary-pin';
+  const otpMode = params.mode === 'otp' || pinResetMode;
   const t = useTheme();
   const {background, ready, session} = useAuth();
   const [email, setEmail] = useState(queryEmail);
@@ -59,10 +61,10 @@ export default function ResetPasswordPage() {
         type: 'recovery',
       });
       if (verifyError) throw verifyError;
-      if (!data.session) throw new Error('No password reset session was created. Request a new code.');
+      if (!data.session) throw new Error('No recovery session was created. Request a new code.');
       setCode('');
       setOtpVerified(true);
-      setMessage('Code verified. Choose a new password.');
+      setMessage(pinResetMode ? 'Code verified. Create a new Salary PIN.' : 'Code verified. Choose a new password.');
     } catch (verifyError) {
       setError(`Reset code could not be verified: ${err(verifyError)}`);
     } finally {
@@ -88,7 +90,7 @@ export default function ResetPasswordPage() {
       if (resendError) throw resendError;
       setCode('');
       setCooldown(RESEND_COOLDOWN_SECONDS);
-      setMessage('A new password reset code was sent if that account exists.');
+      setMessage('A new recovery code was sent if that account exists.');
     } catch (resendError) {
       setError(`Reset code could not be resent: ${err(resendError)}`);
     } finally {
@@ -120,6 +122,31 @@ export default function ResetPasswordPage() {
     }
   }
 
+  async function updateSalaryPin() {
+    if (!/^\d{6}$/.test(password)) {
+      setError('Use a six-digit PIN.');
+      return;
+    }
+    if (password !== confirmation) {
+      setError('The PINs do not match.');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    setMessage('');
+    try {
+      const {error: pinError} = await supabase.rpc('reset_salary_pin', {p_pin: password});
+      if (pinError) throw pinError;
+      setPassword('');
+      setConfirmation('');
+      setComplete(true);
+    } catch (pinError) {
+      setError(`Salary PIN could not be reset: ${err(pinError)}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const backgroundColor = background?.kind === 'image' ? 'transparent' : t.bg;
   const hasRecoverySession = otpMode ? otpVerified : Boolean(session);
   return (
@@ -132,18 +159,18 @@ export default function ResetPasswordPage() {
           <View style={{width: '100%', maxWidth: 480, alignSelf: 'center', gap: 12}}>
             {complete ? (
               <Card>
-                <Txt big>Password updated</Txt>
+                <Txt big>{pinResetMode ? 'Salary PIN reset' : 'Password updated'}</Txt>
                 <Txt muted>You can now continue to your SmartRoom account.</Txt>
-                <Button label="Continue" onPress={() => router.replace('/')} />
+                <Button label="Continue" onPress={() => router.replace(pinResetMode ? '/calendar' : '/')} />
               </Card>
             ) : !ready ? (
               <Card>
                 <ActivityIndicator color={t.accent} />
-                <Txt muted>Checking your password reset…</Txt>
+                <Txt muted>Checking your recovery…</Txt>
               </Card>
             ) : otpMode && !otpVerified ? (
               <Card>
-                <Txt big>Verify reset code</Txt>
+                <Txt big>Verify recovery code</Txt>
                 <Txt muted>Enter the 6-digit code sent to your account email.</Txt>
                 <Field
                   value={email}
@@ -173,39 +200,52 @@ export default function ResetPasswordPage() {
                   disabled={busy || cooldown > 0}
                   onPress={() => void resendRecoveryCode()}
                 />
-                <Button label="Back to sign in" secondary disabled={busy} onPress={() => router.replace('/login')} />
+                <Button
+                  label={pinResetMode ? 'Cancel' : 'Back to sign in'}
+                  secondary
+                  disabled={busy}
+                  onPress={() => router.replace(pinResetMode ? '/calendar' : '/login')}
+                />
               </Card>
             ) : !hasRecoverySession ? (
               <Card>
                 <Txt big>Reset link expired</Txt>
-                <Txt muted>Return to sign in and request a new password reset code.</Txt>
-                <Button label="Back to sign in" onPress={() => router.replace('/login')} />
+                <Txt muted>Return and request a new account recovery code.</Txt>
+                <Button
+                  label={pinResetMode ? 'Return to Salary' : 'Back to sign in'}
+                  onPress={() => router.replace(pinResetMode ? '/calendar' : '/login')}
+                />
               </Card>
             ) : (
               <Card>
-                <Txt big>Choose a new password</Txt>
-                <Txt muted>Enter a new password for {session?.user.email}.</Txt>
-                <Field
-                  value={password}
-                  onChangeText={setPassword}
-                  placeholder="New password"
-                  secure
-                  editable={!busy}
-                />
-                <Field
-                  value={confirmation}
-                  onChangeText={setConfirmation}
-                  placeholder="Confirm new password"
-                  secure
-                  editable={!busy}
-                />
+                <Txt big>{pinResetMode ? 'Create a new Salary PIN' : 'Choose a new password'}</Txt>
+                <Txt muted>
+                  {pinResetMode ? 'Choose a new six-digit PIN for your account.'
+                    : `Enter a new password for ${session?.user.email}.`}
+                </Txt>
+                {pinResetMode ? (
+                  <>
+                    <PinInput label="New Salary PIN" value={password} onChange={setPassword} editable={!busy} />
+                    <PinInput
+                      label="Confirm new Salary PIN"
+                      value={confirmation}
+                      onChange={setConfirmation}
+                      editable={!busy}
+                    />
+                  </>
+                ) : (
+                  <>
+                    <Field value={password} onChangeText={setPassword} placeholder="New password" secure editable={!busy} />
+                    <Field value={confirmation} onChangeText={setConfirmation} placeholder="Confirm new password" secure editable={!busy} />
+                  </>
+                )}
                 {error ? <Text style={{color: t.bad}}>{error}</Text> : null}
                 {message ? <Txt muted>{message}</Txt> : null}
                 {busy ? <ActivityIndicator color={t.accent} /> : null}
                 <Button
-                  label={busy ? 'Updating…' : 'Update password'}
+                  label={busy ? 'Updating…' : pinResetMode ? 'Reset Salary PIN' : 'Update password'}
                   disabled={busy}
-                  onPress={() => void updatePassword()}
+                  onPress={() => void (pinResetMode ? updateSalaryPin() : updatePassword())}
                 />
               </Card>
             )}
