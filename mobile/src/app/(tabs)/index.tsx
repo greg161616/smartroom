@@ -63,6 +63,7 @@ export default function Home() {
   const room = useDevice(s => s.data?.room.name ?? 'My Room');
   const deviceName = useDevice(s => s.data?.device.name);
   const relays = useDevice(s => s.data?.relays);
+  const device = useDevice(s => s.data?.device);
   const commands = useDevice(s => s.data?.commands);
   const gestureEnabled = useDevice(s => s.data?.settings.gesture_enabled);
   const online = useDevice(s => s.online);
@@ -73,7 +74,11 @@ export default function Home() {
   const next = useDevice(s => s.data?.schedules
     .filter(schedule => schedule.enabled && Date.parse(schedule.run_at) > s.now)
     .sort((a, b) => Date.parse(a.run_at) - Date.parse(b.run_at))[0]);
-  const {lights, groupState, turnAllOn} = getLightControls(relays ?? [], commands ?? [], expiryCutoff);
+  const {lights, groupState, turnAllOn} = getLightControls(
+    (relays ?? []).filter(relay => relay.channel === 1),
+    commands ?? [],
+    expiryCutoff,
+  );
   const status = !cloudReady ? 'Unknown' : online ? 'Online' : 'Offline';
   const card = {...cardSurfaceStyle(t),...cardShadowStyle(t)};
   const title = [home.title, {color: t.text}];
@@ -130,9 +135,51 @@ export default function Home() {
                     turnAllOn={turnAllOn}
                     pending={lights.some(light => light.pending)}
                     disabled={disabled}
-                    onToggle={state => control(0, state)}
+                    onToggle={state => control(1, state)}
                   />
                 ) : null}
+              </View>
+
+              <View style={[home.row, card]}>
+                <Ionicons name="speedometer-outline" color={t.accent} size={20}/>
+                <View style={home.grow}>
+                  <Text style={title}>Power supply</Text>
+                  <Text style={detail}>
+                    {(relays?.find(relay => relay.channel === 2)?.actual_state === true
+                      ? 'ON' : relays?.find(relay => relay.channel === 2)?.actual_state === false
+                        ? 'OFF' : 'Unknown')}
+                  </Text>
+                </View>
+                <MotionButton
+                  accessibilityLabel="Toggle power supply"
+                  disabled={disabled || relays?.find(relay => relay.channel === 2)?.actual_state == null}
+                  onPress={() => {
+                    const relay=relays?.find(item=>item.channel===2);
+                    if(relay) control(2,relay.actual_state!==true);
+                  }}
+                  style={[home.controlButton,{backgroundColor:t.soft,borderColor:t.line}]}
+                >
+                  <Text style={{color:t.text,fontWeight:'700'}}>Toggle</Text>
+                </MotionButton>
+              </View>
+
+              <View style={[home.row, card]}>
+                <Ionicons name={device?.sensor_valid ? 'thermometer-outline' : 'alert-circle-outline'} color={t.accent} size={20}/>
+                <View style={home.grow}>
+                  <Text style={title}>Room climate</Text>
+                  <Text style={detail}>
+                    {device?.sensor_valid
+                      ? `${Number(device.temperature_c).toFixed(1)} °C · ${Number(device.humidity_pct).toFixed(0)}% humidity`
+                      : 'Sensor reading unavailable'}
+                  </Text>
+                  <Text style={[detail,{color:online?t.muted:t.warn}]}>
+                    {!online
+                      ? 'Not live · last-known readings'
+                      : device?.sensor_updated_at
+                        ? `Last updated ${new Date(device.sensor_updated_at).toLocaleString()}`
+                        : 'Waiting for the first sensor reading'}
+                  </Text>
+                </View>
               </View>
             </>
           ) : null}
@@ -185,6 +232,7 @@ const home = StyleSheet.create({
   grid: {flexDirection: 'row', flexWrap: 'wrap', gap: 8},
   relayRow: {flexDirection: 'row', alignItems: 'stretch', gap: 8},
   relayList: {flex: 1, gap: 8},
+  controlButton: {paddingHorizontal: 12, height: 40, borderRadius: 10, borderWidth: 1, alignItems: 'center', justifyContent: 'center'},
   relaySkeletonCard: {paddingVertical: 14, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', gap: 10},
   allRelaySkeletonCard: {flex: 1, alignSelf: 'stretch', paddingVertical: 14, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center', gap: 12},
   tile: {flexBasis: '46%', flexGrow: 1, minHeight: 80, padding: 12, gap: 5, borderRadius: 14},

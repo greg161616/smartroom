@@ -81,9 +81,11 @@ export const RelayCard = React.memo(function RelayCard({
   const isDark = t.scheme === 'dark';
   const progress = useDerivedValue(() => withSpring(isOn ? 1 : 0, spring));
   const state = pending
-    ? isOn
-      ? 'Turning on'
-      : 'Turning off'
+    ? relay.actual_state === null
+      ? 'Pending confirmation'
+      : isOn
+        ? 'On · awaiting confirmation'
+        : 'Off · awaiting confirmation'
     : relay.actual_state === null
       ? 'State unknown'
       : online

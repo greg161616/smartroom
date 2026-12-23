@@ -3,13 +3,28 @@ import type {Command,Device,Relay} from './types';
 export const SECTIONS=['relays','settings','commands','schedules','logs'] as const;
 export type Section=typeof SECTIONS[number];
 export type RefreshSection=Section|'room';
-export type LiveSignal={device_id:string;device_name:string;last_seen:string|null;revision:number;relays_rev:number;settings_rev:number;commands_rev:number;schedules_rev:number;logs_rev:number};
+export type LiveSignal={
+ device_id:string;device_name:string;last_seen:string|null;
+ temperature_c:number|null;humidity_pct:number|null;sensor_valid:boolean;
+ sensor_updated_at:string|null;sensor_settings_revision:number;
+ revision:number;relays_rev:number;settings_rev:number;commands_rev:number;schedules_rev:number;logs_rev:number;
+};
 export const HEARTBEAT_MS=25000;
 export function parseSignal(value:unknown):LiveSignal {
  if(!value||typeof value!=='object')throw Error('Invalid live signal');
  const row=value as Record<string,unknown>;
  if(typeof row.device_id!=='string'||typeof row.device_name!=='string'||!(row.last_seen===null||(typeof row.last_seen==='string'&&Number.isFinite(Date.parse(row.last_seen)))))throw Error('Invalid live device');
- const out={device_id:row.device_id,device_name:row.device_name,last_seen:row.last_seen} as LiveSignal;
+ const out={
+  device_id:row.device_id,
+  device_name:row.device_name,
+  last_seen:row.last_seen,
+  temperature_c:(typeof row.temperature_c==='number'||typeof row.temperature_c==='string')&&Number.isFinite(Number(row.temperature_c))?Number(row.temperature_c):null,
+  humidity_pct:(typeof row.humidity_pct==='number'||typeof row.humidity_pct==='string')&&Number.isFinite(Number(row.humidity_pct))?Number(row.humidity_pct):null,
+  sensor_valid:row.sensor_valid===true,
+  sensor_updated_at:typeof row.sensor_updated_at==='string'?row.sensor_updated_at:null,
+  sensor_settings_revision:(typeof row.sensor_settings_revision==='number'||typeof row.sensor_settings_revision==='string')
+   ?Number(row.sensor_settings_revision):0,
+ } as LiveSignal;
  for(const key of ['revision',...SECTIONS.map(s=>`${s}_rev`)] as (keyof LiveSignal)[]){
   const raw=row[key];const n=typeof raw==='number'||typeof raw==='string'&&/^\d+$/.test(raw)?Number(raw):NaN;
   if(!Number.isSafeInteger(n)||n<0)throw Error('Invalid live revision');
@@ -25,7 +40,12 @@ export function changedSections(previous:LiveSignal|null,next:LiveSignal):Sectio
  return changed;
 }
 export function mergeDevice(device:Device,signal:LiveSignal):Device {
- return device.id===signal.device_id&&(device.last_seen!==signal.last_seen||device.name!==signal.device_name)?{...device,name:signal.device_name,last_seen:signal.last_seen}:device;
+ if(device.id!==signal.device_id)return device;
+ const next={...device,name:signal.device_name,last_seen:signal.last_seen,
+  temperature_c:signal.temperature_c,humidity_pct:signal.humidity_pct,
+  sensor_valid:signal.sensor_valid,sensor_updated_at:signal.sensor_updated_at,
+  sensor_settings_revision:signal.sensor_settings_revision};
+ return equal(device,next)?device:next;
 }
 export function isDeviceOnline(lastSeen:string|null|undefined,now:number){
  const stamp=lastSeen?Date.parse(lastSeen):NaN;
@@ -70,7 +90,8 @@ export function getLightControls(relays: readonly Relay[], commands: readonly Co
  const lights = relays.map(relay => {
   const latest = commands.find(command => command.relay_id === relay.id);
   const pending = latest?.status === 'pending' && Date.parse(latest.expires_at) > expiryCutoff;
-  return {relay, pending, isOn: pending ? latest.desired_state : relay.actual_state};
+  // Never optimistically show a requested relay state; the controller must confirm it.
+  return {relay, pending, isOn: relay.actual_state};
  });
  const onCount = lights.filter(light => light.isOn === true).length;
  let groupState: LightGroupState = 'off';

@@ -338,14 +338,6 @@ export default function Settings() {
       ) : null}
       {settingsPage === 'account' ? (
         <>
-      <Card>
-        <Txt>App permissions</Txt>
-        <Txt muted>Allow notifications for reminders and photo library access (including Google Photos on Android).</Txt>
-        <View style={styles.row}>
-          <View style={{flex:1}}><Button label={notifStatus==='granted'?'Notifications: Allowed':'Allow notifications'} secondary={notifStatus==='granted'} onPress={()=>void requestNotificationAccess()}/></View>
-          <View style={{flex:1}}><Button label={photoStatus==='granted'?'Photos: Allowed':'Allow photos'} secondary={photoStatus==='granted'} onPress={()=>void requestPhotoAccess()}/></View>
-        </View>
-      </Card>
       {session?.user.id ? <HouseholdAccess /> : null}
       <Card>
         <Txt>Account details</Txt>
