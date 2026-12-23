@@ -7,127 +7,231 @@
 #include "config.h"
 #include "trust_roots.h"
 
-bool relayState[2] = {false,false};
-const uint8_t relayPins[2] = {RELAY1_GPIO,RELAY2_GPIO};
-#include "offline_store.h"
-BearSSL::X509List* roots = nullptr;
-char ack[2][37] = {};
-bool synced = false, resetPending = true, clockStarted = false;
-uint32_t lastSuccess = 0, lastAttempt = 0, lastWifi = 0;
-uint32_t retryDelay = SYNC_INTERVAL_MS;
-bool firstAttempt = true;
-constexpr size_t REQUEST_BODY_CAPACITY = 2048;
-constexpr int MAX_SYNC_RESPONSE_BYTES = 4096;
+#include "relay_control.h"
+#include "sensors.h"
+#include "settings_store.h"
 
-void setRelay(uint8_t ch,bool on) {
-  if (ch>1) return;
-  digitalWrite(relayPins[ch],on == RELAY_ACTIVE_LOW ? LOW : HIGH);
-  if (relayState[ch]!=on) { relayState[ch]=on; Serial.printf("Relay %u -> %s\n",ch+1,on?"ON":"OFF"); if(!synced)bufferEvent(ch+1,on); }
+BearSSL::X509List* roots=nullptr;
+char ack[2][37]={}, rejectedId[2][37]={};
+uint32_t confirmedRevision[2]={0,0},confirmedLocalRevision[2]={0,0};
+bool synced=false,resetPending=true,clockStarted=false,cloudConfigured=false;
+uint32_t lastSuccess=0,lastAttempt=0,lastWifi=0,lastTelemetry=0;
+uint32_t retryDelay=SYNC_INTERVAL_MS;
+bool firstAttempt=true,telemetrySent=false;
+constexpr size_t REQUEST_BODY_CAPACITY=1024;
+constexpr int MAX_SYNC_RESPONSE_BYTES=4096;
+// ArduinoJson custom reader: enforce byte budget even without Content-Length.
+// No extra body buffer. Stream itself retains its configured timeout.
+struct BoundedResponseReader {
+  Stream& source;
+  size_t remaining;
+  uint32_t started;
+  BoundedResponseReader(Stream& s,size_t limit,uint32_t at):source(s),remaining(limit),started(at){}
+  size_t readBytes(char* buffer,size_t length){
+    if(!remaining||millis()-started>=MAX_RESPONSE_MS)return 0;
+    if(length>remaining)length=remaining;
+    size_t got=source.readBytes(buffer,length);remaining-=got;return got;
+  }
+  int read(){char c;return readBytes(&c,1)==1?(unsigned char)c:-1;}
+};
+// No relay events, alert histories or resend queues.
+void markOffline(){
+  if(synced)Serial.println(F("Cloud offline; physical relay states retained"));
+  {esp8266::InterruptLock lock;liveAlerts.disconnect();}
+  synced=false;resetPending=true;telemetrySent=false;
 }
-void both(bool on) { setRelay(0,on); setRelay(1,on); }
-void markOffline() { if(synced)bufferDiagnostic("Cloud offline; holding relay state until reconnect"); synced=false;resetPending=true; }
-void syncFailed(const char* reason){bufferDiagnostic(reason);markOffline();retryDelay=retryDelay>=30000?60000:retryDelay*2;}
-void serialTest() {
-  if(!ENABLE_SERIAL_TEST) return;
-  while(Serial.available()) {char c=Serial.read();if(c=='1')setRelay(0,!relayState[0]);else if(c=='2')setRelay(1,!relayState[1]);else if(c=='a')both(true);else if(c=='o')both(false);else if(c=='q')Serial.printf("Queue: %u/%u, storage: %s, cloud: %s\n",queueCount,QUEUE_CAPACITY,fsReady?"flash":"RAM",synced?"online":"offline");else if(c=='F')formatUninitializedStorage();}
+void syncFailed(const char* reason){
+  Serial.println(reason);markOffline();
+  retryDelay=retryDelay>=30000?60000:retryDelay*2;
 }
-void wifiTick() {
+void serialTest(){
+  if(!ENABLE_SERIAL_TEST)return;
+  // Limit serial work per pass. Relay actions remain local.
+  for(uint8_t n=0;n<16&&Serial.available();n++){
+    char c=Serial.read();
+    if(c=='1')toggleLocalFast(0);else if(c=='2')toggleLocalFast(1);
+    else if(c=='a'){setLocal(0,true);setLocal(1,true);}
+    else if(c=='o'){setLocal(0,false);setLocal(1,false);}
+    else if(c=='q')Serial.printf("No event queue; lights=%s power=%s; FS %s; cloud %s; heap %u\n",relayState[0]?"ON":"OFF",relayState[1]?"ON":"OFF",fsReady?"settings only":"RAM",synced?"online":"offline",ESP.getFreeHeap());
+    else if(c=='s'){
+      Serial.printf("Sound OUT=%d (idle should be %d); DHT valid=%d\n",digitalRead(SOUND_GPIO),SOUND_ACTIVE_LOW?HIGH:LOW,tempValid);
+      if(tempValid)Serial.printf("Temperature %.1f C, humidity %.1f %%\n",temperatureC,humidityPct);
+      Serial.printf("Settings revision=%lu; clap=%d gesture=%d loud=%d; threshold=%u cm\n",(unsigned long)sensorSettings.revision,sensorSettings.clap,sensorSettings.gesture,sensorSettings.loud,sensorSettings.distanceCm);
+    }
+    else if(c=='F')formatUninitializedStorage();
+  }
+}
+void wifiTick(){
+  if(!cloudConfigured)return;
   uint32_t now=millis();
-  if(WiFi.status()!=WL_CONNECTED) {
+  if(WiFi.status()!=WL_CONNECTED){
     if(synced)markOffline();
-    if(now-lastWifi>=15000) {lastWifi=now;WiFi.reconnect();}
+    if(now-lastWifi>=15000){lastWifi=now;WiFi.reconnect();}
     return;
   }
-  if(!clockStarted) {configTime(0,0,"pool.ntp.org","time.google.com");clockStarted=true;}
+  if(!clockStarted){configTime(0,0,"pool.ntp.org","time.google.com");clockStarted=true;}
 }
-void syncHttpFailed(HTTPClient& http,int status) {
-  // Only log known validation messages. Never echo arbitrary response data.
-  if(status>0) Serial.printf("Sync error: HTTP %d\n",status);
+void syncHttpFailed(HTTPClient& http,int status){
+  // Avoid printing arbitrary responses, secrets or extra blocking reads.
+  if(status>0)Serial.printf("Sync error: HTTP %d\n",status);
   else Serial.printf("HTTPS transport error: %d\n",status);
-  if(status==400 || status==401) {
-    char detail[513]={};
-    int n=http.getSize();
-    if(n<0 || n>512) n=512;
-    size_t got=http.getStream().readBytes(detail,(size_t)n);
-    detail[got]=0;
-    const char* known[]={"Invalid offline event batch","Invalid sync payload",
-      "Invalid JSON","Missing body","Invalid sync","Device authentication failed"};
-    for(const char* msg:known) {
-      if(strstr(detail,msg)) {Serial.printf("Server detail: %s\n",msg);break;}
-    }
-  }
-  http.end();
-  syncFailed("Cloud sync failed; retry scheduled");
+  http.end();syncFailed("Cloud sync failed; retry scheduled");
 }
-void syncCloud() {
-  if(WiFi.status()!=WL_CONNECTED || time(nullptr)<1700000000 || !roots) return;
+void syncCloud(){
+  if(!cloudConfigured)return;
+  if(WiFi.status()!=WL_CONNECTED||time(nullptr)<1700000000||!roots){
+    if(synced)markOffline();
+    return;
+  }
   uint32_t now=millis();
-  if(!firstAttempt && now-lastAttempt<retryDelay) return;
+  noInterrupts();
+  uint32_t sentRevision[2]={relayRevision[0],relayRevision[1]};
+  uint32_t sentLocalRevision[2]={localRevision[0],localRevision[1]};
+  bool sentState[2]={relayState[0],relayState[1]};
+  interrupts();
+  bool pendingLocal[2]={sentLocalRevision[0]!=confirmedLocalRevision[0],sentLocalRevision[1]!=confirmedLocalRevision[1]};
+  bool stateChanged=sentRevision[0]!=confirmedRevision[0]||sentRevision[1]!=confirmedRevision[1];
+  bool telemetryDue=ENABLE_SENSOR_CLOUD&&(!telemetrySent||now-lastTelemetry>=TELEMETRY_INTERVAL_MS);
+  uint8_t waitingAlerts;
+  {esp8266::InterruptLock lock;waitingAlerts=liveAlerts.mask;}
+  bool urgent=stateChanged||ack[0][0]||ack[1][0]||telemetryDue||(ENABLE_SENSOR_CLOUD&&waitingAlerts!=0);
+  if(!firstAttempt){
+    // Respect exponential backoff when offline even if the relays change.
+    uint32_t gap=(synced&&urgent)?MIN_SYNC_GAP_MS:retryDelay;
+    if(now-lastAttempt<gap)return;
+  }
   firstAttempt=false;lastAttempt=now;
+  uint8_t alertMask=0;
+  {esp8266::InterruptLock lock;alertMask=liveAlerts.take();}
+  // Captured online notifications are attempted once only; failed requests do not replay them.
   static char body[REQUEST_BODY_CAPACITY];
   size_t bodyLength=0;
   {
     JsonDocument request;
-    request["device_id"]=DEVICE_ID;
-    request["state1"]=relayState[0];
-    request["state2"]=relayState[1];
+    request["device_id"]=DEVICE_ID;request["state1"]=sentState[0];request["state2"]=sentState[1];
     request["reset"]=resetPending;
     JsonArray a=request["ack"].to<JsonArray>();for(uint8_t i=0;i<2;i++)if(ack[i][0])a.add(ack[i]);
-    addEvents(request);
+    request["events"].to<JsonArray>(); // legacy schema compatibility, always empty
+    if(ENABLE_SENSOR_CLOUD){
+      request["sensor_protocol"]=1;
+      request["sensor_settings_revision"]=sensorSettings.revision;
+      if(telemetryDue){
+        JsonObject s=request["sensor"].to<JsonObject>();
+        s["valid"]=tempValid;
+        if(tempValid){
+          s["temperature_c"]=temperatureC;s["humidity_pct"]=humidityPct;
+          s["age_ms"]=now-lastGoodDht;
+        }
+      }
+      JsonArray alerts=request["sensor_alerts"].to<JsonArray>();
+      for(uint8_t bit=1;bit<=2;bit<<=1)if(alertMask&bit){
+        char id[33];
+        snprintf(id,sizeof(id),"%08lx%08lx%08lx%08lx",(unsigned long)ESP.random(),(unsigned long)ESP.random(),(unsigned long)ESP.random(),(unsigned long)ESP.random());
+        JsonObject alert=alerts.add<JsonObject>();
+        alert["id"]=String(id); // own the string: the stack buffer expires
+        alert["kind"]=bit==1?"loud_sound":"high_temperature";
+        time_t t=time(nullptr);
+        alert["epoch"]=(t>=1700000000&&(uint64_t)t<=4102444800ULL)?(uint32_t)t:0;
+      }
+    }
     bodyLength=measureJson(request);
-    if(request.overflowed()||bodyLength==0||bodyLength>=sizeof(body)||serializeJson(request,body,sizeof(body))!=bodyLength){syncFailed("Sync error: request exceeded memory-safe limit");return;}
-  } // Release the JSON document before starting TLS.
-  Serial.printf("Cloud sync memory: heap=%u bytes, request=%u bytes\n",ESP.getFreeHeap(),(unsigned)bodyLength);
-  BearSSL::WiFiClientSecure client;client.setBufferSizes(4096,1024);client.setTrustAnchors(roots);client.setTimeout(3500);
-  HTTPClient http;
-  // getStream() exposes the raw response. Request unchunked JSON.
-  http.useHTTP10(true);
-  http.setTimeout(3500);http.setReuse(false);
-  if(!http.begin(client,SYNC_URL)){syncFailed("Sync error: HTTPS request could not start");return;}
+    if(request.overflowed()||bodyLength==0||bodyLength>=sizeof(body)||serializeJson(request,body,sizeof(body))!=bodyLength){
+      syncFailed("Request exceeded memory-safe limit");return;
+    }
+  } // Free the JSON request document before allocating TLS buffers.
+  Serial.printf("Cloud sync: heap=%u, bytes=%u\n",ESP.getFreeHeap(),(unsigned)bodyLength);
+  BearSSL::WiFiClientSecure client;
+  client.setBufferSizes(4096,1024);client.setTrustAnchors(roots);client.setTimeout(3500);
+  HTTPClient http;http.useHTTP10(true);http.setTimeout(3500);http.setReuse(false);
+  if(!http.begin(client,SYNC_URL)){syncFailed("HTTPS could not start");return;}
   http.addHeader("Accept-Encoding","identity");
   http.addHeader("Content-Type","application/json");http.addHeader("x-device-token",DEVICE_TOKEN);
   uint32_t started=millis();int status=http.POST(reinterpret_cast<uint8_t*>(body),bodyLength);
-  if(status!=200) {syncHttpFailed(http,status);return;}
-  const int responseLength=http.getSize();
-  if(responseLength>MAX_SYNC_RESPONSE_BYTES){http.end();syncFailed("Sync error: response exceeded memory-safe limit");return;}
-  Serial.printf("Cloud response: size=%d bytes, heap=%u bytes\n",responseLength,ESP.getFreeHeap());
+  if(status!=200){syncHttpFailed(http,status);return;}
+  int responseLength=http.getSize();
+  if(responseLength>MAX_SYNC_RESPONSE_BYTES){http.end();syncFailed("Response too large");return;}
   JsonDocument filter;
   filter["commands"][0]["id"]=true;filter["commands"][0]["channel"]=true;
   filter["commands"][0]["state"]=true;filter["commands"][0]["ttl_ms"]=true;
-  filter["event_acks"][0]=true;
+  if(ENABLE_SENSOR_CLOUD){
+    filter["sensor_settings"]["revision"]=true;
+    filter["sensor_settings"]["clap_enabled"]=true;
+    filter["sensor_settings"]["loud_enabled"]=true;
+    filter["sensor_settings"]["gesture_enabled"]=true;
+    filter["sensor_settings"]["temp_alerts_enabled"]=true;
+    filter["sensor_settings"]["distance_cm"]=true;
+    filter["sensor_settings"]["high_temp_c"]=true;
+  }
   JsonDocument doc;
-  auto e=deserializeJson(doc,http.getStream(),DeserializationOption::Filter(filter),DeserializationOption::NestingLimit(4));
+  BoundedResponseReader reader(http.getStream(),MAX_SYNC_RESPONSE_BYTES,started);
+  auto e=deserializeJson(doc,reader,DeserializationOption::Filter(filter),DeserializationOption::NestingLimit(4));
   http.end();
   uint32_t elapsed=millis()-started;
-  if(e || doc.overflowed() || filter.overflowed() || elapsed>MAX_RESPONSE_MS || !doc["commands"].is<JsonArray>() || doc["commands"].size()>2) {syncFailed("Sync error: invalid or slow server response");return;}
-  // Prior acknowledgements reached database. Store new acknowledgements until next successful sync.
+  if(e||doc.overflowed()||filter.overflowed()||elapsed>MAX_RESPONSE_MS||!doc["commands"].is<JsonArray>()||doc["commands"].size()>2){
+    syncFailed("Invalid or slow server response");return;
+  }
+  // The accepted snapshot may be older than the current physical relay state.
+  confirmedRevision[0]=sentRevision[0];confirmedRevision[1]=sentRevision[1];
+  confirmedLocalRevision[0]=sentLocalRevision[0];confirmedLocalRevision[1]=sentLocalRevision[1];
+  if(telemetryDue){telemetrySent=true;lastTelemetry=now;}
+  // Keep received acknowledgements for the NEXT successful request.
   memset(ack,0,sizeof(ack));
   bool wasReset=resetPending;
-  // A Phase 3 server has no event_acks; retain events until Phase 4 is deployed.
-  if(doc["event_acks"].is<JsonArray>())acceptEventAcks(doc["event_acks"].as<JsonArrayConst>());
-  saveStorage();retryDelay=SYNC_INTERVAL_MS;
-  synced=true;resetPending=false;lastSuccess=millis();
-  if(wasReset) Serial.println(F("Cloud ONLINE: HTTP 200, valid sync response"));
-  for(JsonObject cmd:doc["commands"].as<JsonArray>()) {
+  if(ENABLE_SENSOR_CLOUD){
+    SensorSettings update;
+    if(settingsValid(doc["sensor_settings"].as<JsonObjectConst>(),update)&&update.revision>sensorSettings.revision){
+      noInterrupts();
+      sensorSettings=update;
+      if(!update.loud)liveAlerts.mask&=~1;
+      if(!update.tempAlerts)liveAlerts.mask&=~2;
+      // Discard partial patterns after a setting change.
+      soundTail=soundHead;clapLogic.reset();gestureLogic.reset();
+      echoReady=echoWaiting=echoRiseSeen=false;
+      interrupts();
+      needsSave=true;
+      Serial.printf("Sensor settings applied: %lu\n",(unsigned long)update.revision);
+    }
+  }
+  retryDelay=SYNC_INTERVAL_MS;synced=true;resetPending=false;lastSuccess=millis();
+  if(ENABLE_SENSOR_CLOUD){esp8266::InterruptLock lock;liveAlerts.connect(lastSuccess);}
+  if(wasReset)Serial.println(F("Cloud ONLINE (local state advertised first)"));
+  for(JsonObject cmd:doc["commands"].as<JsonArray>()){
     const char* id=cmd["id"]|"";int ch=cmd["channel"]|0;long ttl=cmd["ttl_ms"]|0L;
-    // Deduct full request duration conservatively to avoid executing expired commands.
-    if(ch<1||ch>2||strlen(id)!=36||!cmd["state"].is<bool>()||ttl<=(long)elapsed||wasReset)continue;
-    char message[81];snprintf(message,sizeof(message),"Remote command: relay %d %s",ch,cmd["state"].as<bool>()?"ON":"OFF");bufferDiagnostic(message);
-    setRelay(ch-1,cmd["state"].as<bool>());strncpy(ack[ch-1],id,36);ack[ch-1][36]='\0';
+    if(ch<1||ch>2||strlen(id)!=36||!cmd["state"].is<bool>()||ttl<=(long)(millis()-started))continue;
+    uint8_t i=ch-1;bool on=cmd["state"].as<bool>();
+    if(wasReset){strncpy(rejectedId[i],id,36);rejectedId[i][36]='\0';continue;}
+    if(strcmp(rejectedId[i],id)==0)continue;
+    // An unreported local action or one during the request wins; never ack it as executed.
+    noInterrupts();
+    bool conflict=pendingLocal[i]||localRevision[i]!=sentLocalRevision[i];
+    if(!conflict)changeRelayFast(i,on,false);
+    interrupts();
+    if(conflict){strncpy(rejectedId[i],id,36);rejectedId[i][36]='\0';Serial.println(F("Remote command superseded by local action"));continue;}
+    Serial.printf("Remote relay %u -> %s\n",ch,on?"ON":"OFF");
+    strncpy(ack[i],id,36);ack[i][36]='\0';
   }
 }
-void setup() {
-  // Set OFF latch before enabling outputs. Hardware pull-ups / suitable driver still required for boot safety.
+void setup(){
   for(uint8_t i=0;i<2;i++){digitalWrite(relayPins[i],RELAY_ACTIVE_LOW?HIGH:LOW);pinMode(relayPins[i],OUTPUT);}
-  both(false);
-  Serial.begin(115200);Serial.println("\nSmartRoom relay-only sync v2 starting (outputs OFF)");
-  mountStorage();bufferDiagnostic("Controller started; relay outputs initialized OFF");
-  Serial.printf("Free heap before trust anchors: %u bytes\n",ESP.getFreeHeap());
-  roots=new BearSSL::X509List(TRUST_ROOTS);
-  Serial.printf("Free heap after trust anchors: %u bytes\n",ESP.getFreeHeap());
-  WiFi.persistent(false);WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  Serial.begin(115200);Serial.println(F("\nSmartRoom latest-state ESP8266 (no offline event queue)"));
+  mountStorage();
+  if(RESTORE_LIGHTS&&savedLight)setLocal(0,true);
+  // Power relay ALWAYS starts OFF after a reboot. Wi-Fi disconnect does not turn it off.
+  beginSensors(); // Start local hardware BEFORE Wi-Fi or certificate setup.
+  cloudConfigured=strcmp(WIFI_SSID,"REPLACE_ME")!=0&&strcmp(WIFI_PASSWORD,"REPLACE_ME")!=0&&strcmp(DEVICE_TOKEN,"REPLACE_ME")!=0;
+  WiFi.persistent(false);
+  if(!cloudConfigured){
+    WiFi.mode(WIFI_OFF);
+    Serial.println(F("Configure Wi-Fi/device credentials; local-only mode enabled"));
+  }else{
+    roots=new BearSSL::X509List(TRUST_ROOTS);
+    WiFi.mode(WIFI_STA);WiFi.setAutoReconnect(true);WiFi.begin(WIFI_SSID,WIFI_PASSWORD);
+  }
 }
-void loop() {
-  wifiTick();if(synced && millis()-lastSuccess>=OFFLINE_MS)markOffline();
-  serialTest();storageTick();syncCloud();yield();
+void loop(){
+  wifiTick();
+  if(synced&&millis()-lastSuccess>=OFFLINE_MS)markOffline();
+  temperatureTick();
+  serialTest();
+  storageTick();syncCloud();yield();
 }

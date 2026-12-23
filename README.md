@@ -8,6 +8,10 @@ SmartRoom combines a React Native / Expo Router Android application, Supabase Po
 
 **Status:** release candidate source package; physical hardware testing, live database verification and a signed Android build must be completed before calling it a production release. No APK or signing credentials are supplied. No monthly hosting service is added; hosted usage remains subject to Supabase and optional EAS free-plan limits.
 
+## Latest-State ESP8266 firmware
+
+The current ESP8266 implementation is the local-first latest-state controller. It keeps physical relay states authoritative, sends only current relay states and latest sensor readings, and does not replay offline relay or alert events. Apply the additive migration [supabase/043.sql](supabase/043.sql), deploy `device-sync`, and flash the firmware as described in [docs/LATEST_STATE_DEPLOYMENT.md](docs/LATEST_STATE_DEPLOYMENT.md). Channel 1 represents lights and channel 2 represents the power supply.
+
 ## What is included
 
 - Complete 30-file `mobile/src` based on Phase 5.2, including all native pickers, Realtime lifecycle, silent resynchronization, heartbeat handling, controls, authentication, schedules, activity and theme settings.

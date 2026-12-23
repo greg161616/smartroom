@@ -38,11 +38,11 @@ checkButtons([true,false],[],start,[[true,false],[false,false]],'mixed',false);
 checkButtons([false,true],[],start,[[false,false],[true,false]],'mixed',false);
 checkButtons([true,true],[],start,[[true,false],[true,false]],'on',false);
 checkButtons([null,false],[],start,[[null,false],[false,false]],'unknown',true);
-checkButtons([false,false],[pendingOn],start,[[true,true],[false,false]],'mixed',false);
-checkButtons([false,false],[pendingOn,{...pendingOn,id:'c2',relay_id:secondRelay.id}],start,[[true,true],[true,true]],'on',false);
+checkButtons([false,false],[pendingOn],start,[[false,true],[false,false]],'off',true);
+checkButtons([false,false],[pendingOn,{...pendingOn,id:'c2',relay_id:secondRelay.id}],start,[[false,true],[false,true]],'off',true);
 checkButtons([false,false],[pendingOn],start+30000,[[false,false],[false,false]],'off',true);
 checkButtons([true,false],[{...pendingOn,status:'applied'}],start,[[true,false],[false,false]],'mixed',false);
-checkButtons([true,false],[{...pendingOn,desired_state:false}],start,[[false,true],[false,false]],'off',true);
+checkButtons([true,false],[{...pendingOn,desired_state:false}],start,[[true,true],[false,false]],'mixed',false);
 
 const merged=m.mergeSnapshot(initial,{relays:[{...relay,updated_at:new Date(start+10000).toISOString()}]});assert.equal(merged,initial);
 const changed=m.mergeSnapshot(initial,{relays:[{...relay,actual_state:true}]});assert.notEqual(changed.relays[0],relay);assert.equal(changed.settings,initial.settings);

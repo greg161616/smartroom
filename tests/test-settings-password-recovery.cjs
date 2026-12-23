@@ -13,7 +13,7 @@ assert.match(settings, /accessibilityLabel="Open settings menu"/);
 assert.match(settings, /<Gesture settings=/);
 assert.match(settings, /<Txt>Card theme<\/Txt>/);
 assert.match(settings, /<HouseholdAccess \/>/);
-assert.match(settings, /<Txt>App permissions<\/Txt>/);
+assert.doesNotMatch(settings, /<Txt>App permissions<\/Txt>/);
 assert.match(settings, /<Txt>Account details<\/Txt>/);
 
 assert.match(authForm, /resetPasswordForEmail/);
