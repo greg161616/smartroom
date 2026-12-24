@@ -25,7 +25,7 @@ function NameEditor({data, disabled, onSave}: {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const fields = [
     {...data.room, label: 'Room name'},
-    ...data.relays.map(relay => ({...relay, label: `Light ${relay.channel} name`})),
+    ...data.relays.map(relay => ({...relay, label: relay.channel === 1 ? 'Lights name' : 'Power supply name'})),
   ].map(field => ({...field, value: drafts[field.id] ?? field.name}));
   const [room, ...lights] = fields;
   const roomName = room.value.trim() === room.name ? null : room.value.trim();
@@ -35,7 +35,7 @@ function NameEditor({data, disabled, onSave}: {
 
   return (
     <Card>
-      <Txt>Room and light names</Txt>
+      <Txt>Room and relay names</Txt>
       {fields.map(({id, label, value}) => (
         <View key={id} style={{gap: 8}}>
           <Txt muted>{label}</Txt>
@@ -96,7 +96,7 @@ export default function Settings() {
     : settingsPage === 'theme' ? 'Theme and color' : 'Account';
   const pageOptions = [
     {key: 'account', title: 'Account', description: 'Access, account details and permissions', icon: 'person-outline'},
-    {key: 'iot', title: 'IoT', description: 'Room, light and gesture settings', icon: 'hardware-chip-outline'},
+    {key: 'iot', title: 'IoT', description: 'Room, relays and sensor settings', icon: 'hardware-chip-outline'},
     {key: 'theme', title: 'Theme and color', description: 'Card theme and background', icon: 'color-palette-outline'},
   ] as const;
 

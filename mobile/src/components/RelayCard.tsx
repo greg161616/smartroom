@@ -95,7 +95,7 @@ export const RelayCard = React.memo(function RelayCard({
         : isOn
           ? 'Last reported on'
           : 'Last reported off';
-  const busy = disabled || pending;
+  const busy = disabled || pending || relay.actual_state === null;
 
   const offButton = isDark ? '#585E68' : '#8C8C8C';
   const onButton = t.accent;
@@ -110,6 +110,7 @@ export const RelayCard = React.memo(function RelayCard({
       <Text numberOfLines={1} style={[local.name, {color: t.text}]}>
         {relay.name}
       </Text>
+      <Text style={{color: t.muted}}>{state}</Text>
       <MotionButton
         accessibilityLabel={`${relay.name}, ${state}. Turn ${isOn ? 'off' : 'on'}`}
         disabled={busy}
@@ -166,7 +167,7 @@ export const AllRelaysToggle = React.memo(function AllRelaysToggle({
   return (
     <View style={[local.allCard, cardSurfaceStyle(t, 18), cardShadowStyle(t)]}>
       <MotionButton
-        accessibilityLabel={`Turn all ${turnAllOn ? 'on' : 'off'}`}
+        accessibilityLabel={`Turn lights ${turnAllOn ? 'on' : 'off'}`}
         disabled={busy}
         onPress={() => onToggle(turnAllOn)}
         style={[local.trackWrap, busy && !pending && local.disabledButton]}
@@ -181,7 +182,7 @@ export const AllRelaysToggle = React.memo(function AllRelaysToggle({
           <Animated.View style={[local.thumb, thumbStyle]} />
         </Animated.View>
       </MotionButton>
-      <Text style={[local.allLabel, {color: t.text}]}>Both</Text>
+      <Text style={[local.allLabel, {color: t.text}]}>Lights</Text>
     </View>
   );
 });

@@ -6,10 +6,12 @@ export type RefreshSection=Section|'room';
 export type LiveSignal={
  device_id:string;device_name:string;last_seen:string|null;
  temperature_c:number|null;humidity_pct:number|null;sensor_valid:boolean;
- sensor_updated_at:string|null;sensor_settings_revision:number;
+ sensor_updated_at:string|null;sensor_settings_revision:number;sensor_protocol:number;
  revision:number;relays_rev:number;settings_rev:number;commands_rev:number;schedules_rev:number;logs_rev:number;
 };
 export const HEARTBEAT_MS=25000;
+// Firmware reports climate every minute. Allow one heartbeat window for delivery.
+export const CLIMATE_FRESH_MS=60000+HEARTBEAT_MS;
 export function parseSignal(value:unknown):LiveSignal {
  if(!value||typeof value!=='object')throw Error('Invalid live signal');
  const row=value as Record<string,unknown>;
@@ -21,6 +23,7 @@ export function parseSignal(value:unknown):LiveSignal {
   temperature_c:(typeof row.temperature_c==='number'||typeof row.temperature_c==='string')&&Number.isFinite(Number(row.temperature_c))?Number(row.temperature_c):null,
   humidity_pct:(typeof row.humidity_pct==='number'||typeof row.humidity_pct==='string')&&Number.isFinite(Number(row.humidity_pct))?Number(row.humidity_pct):null,
   sensor_valid:row.sensor_valid===true,
+  sensor_protocol:row.sensor_protocol===1?1:0,
   sensor_updated_at:typeof row.sensor_updated_at==='string'?row.sensor_updated_at:null,
   sensor_settings_revision:(typeof row.sensor_settings_revision==='number'||typeof row.sensor_settings_revision==='string')
    ?Number(row.sensor_settings_revision):0,
@@ -43,7 +46,7 @@ export function mergeDevice(device:Device,signal:LiveSignal):Device {
  if(device.id!==signal.device_id)return device;
  const next={...device,name:signal.device_name,last_seen:signal.last_seen,
   temperature_c:signal.temperature_c,humidity_pct:signal.humidity_pct,
-  sensor_valid:signal.sensor_valid,sensor_updated_at:signal.sensor_updated_at,
+  sensor_valid:signal.sensor_valid,sensor_protocol:signal.sensor_protocol,sensor_updated_at:signal.sensor_updated_at,
   sensor_settings_revision:signal.sensor_settings_revision};
  return equal(device,next)?device:next;
 }
@@ -105,6 +108,7 @@ export function nextDeadline(snapshot:Snapshot|null,now:number):number|null{
  if(!snapshot)return null;
  const deadlines:number[]=[];
  if(snapshot.device.last_seen)deadlines.push(Date.parse(snapshot.device.last_seen)+HEARTBEAT_MS);
+ if(snapshot.device.sensor_updated_at)deadlines.push(Date.parse(snapshot.device.sensor_updated_at)+CLIMATE_FRESH_MS);
  for(const c of snapshot.commands)if(c.status==='pending')deadlines.push(Date.parse(c.expires_at));
  for(const s of snapshot.schedules){
   if(s.enabled){const due=Date.parse(s.run_at);deadlines.push(due,due+60001);}

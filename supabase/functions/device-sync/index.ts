@@ -1,7 +1,5 @@
-// SmartRoom automation verification build — 2026-11-25.
 // Custom machine authentication. Deploy with verify_jwt=false ONLY for this function.
-// GET exposes only the processor version. Device synchronization requires POST + private device token.
-const SCHEDULER_BUILD = 'smartroom-v7-20261223';
+const SCHEDULER_BUILD = 'smartroom-latest-state-045';
 const SCHEDULER_RPC = 'smartroom_device_sync_v6';
 const PROCESSOR = 'v7';
 // No service key is ever returned or installed on the ESP8266.
@@ -24,12 +22,36 @@ function isInteger(value: unknown, min: number, max: number): value is number {
 function validSensor(value: unknown): boolean {
   if (value === undefined) return true;
   if (!isRecord(value) || typeof value.valid !== 'boolean') return false;
-  if (!value.valid) return true;
-  return typeof value.temperature_c === 'number' && Number.isFinite(value.temperature_c)
-    && value.temperature_c >= 0 && value.temperature_c <= 50
-    && typeof value.humidity_pct === 'number' && Number.isFinite(value.humidity_pct)
-    && value.humidity_pct >= 0 && value.humidity_pct <= 100
-    && isInteger(value.age_ms, 0, 86400000);
+  const validMetric = (n: unknown, max: number) =>
+    (!value.valid && n == null) || (typeof n === 'number' && n >= 0 && n <= max);
+  return validMetric(value.temperature_c, 50) && validMetric(value.humidity_pct, 100)
+    && ((!value.valid && value.age_ms == null) || isInteger(value.age_ms, 0, 86400000));
+}
+function sensorSettings(value: unknown) {
+  if (!isRecord(value) || !isInteger(value.revision, 1, 2147483647)
+    || typeof value.clap_enabled !== 'boolean' || typeof value.loud_enabled !== 'boolean'
+    || typeof value.gesture_enabled !== 'boolean' || typeof value.temp_alerts_enabled !== 'boolean'
+    || !isInteger(value.distance_cm, 5, 40) || !isInteger(value.high_temp_c, 20, 50)) return null;
+  const {revision, clap_enabled, loud_enabled, gesture_enabled, temp_alerts_enabled, distance_cm, high_temp_c} = value;
+  return {revision, clap_enabled, loud_enabled, gesture_enabled, temp_alerts_enabled, distance_cm, high_temp_c};
+}
+function commandList(value: unknown, reset: boolean) {
+  if (!Array.isArray(value)) return null;
+  const commands = [];
+  const channels = new Set<number>();
+  for (const item of value) {
+    if (reset) break;
+    if (!isRecord(item) || typeof item.id !== 'string' || !uuid.test(item.id)
+      || (item.channel !== 1 && item.channel !== 2) || typeof item.state !== 'boolean'
+      || !isInteger(item.ttl_ms, 1, 30000) || channels.has(item.channel)) continue;
+    channels.add(item.channel);
+    commands.push({id: item.id, channel: item.channel, state: item.state, ttl_ms: item.ttl_ms});
+  }
+  return commands;
+}
+function acknowledgements(value: unknown, submitted: {id: string}[]) {
+  if (!Array.isArray(value)) return [];
+  return submitted.map(item => item.id).filter(id => value.includes(id));
 }
 function validSensorAlerts(value: unknown): boolean {
   if (!Array.isArray(value) || value.length > 2) return false;
@@ -63,7 +85,8 @@ Deno.serve(async (req: Request) => {
     if (!b || typeof b.device_id !== 'string' || !uuid.test(b.device_id) ||
       typeof b.state1 !== 'boolean' || typeof b.state2 !== 'boolean' ||
       typeof b.reset !== 'boolean' || !Array.isArray(b.ack) || b.ack.length > 2 ||
-      !b.ack.every((x: unknown) => typeof x === 'string' && uuid.test(x))) return reply(400,{error:'Invalid sync payload'});
+      !b.ack.every((x: unknown) => typeof x === 'string' && uuid.test(x))
+      || new Set(b.ack).size !== b.ack.length) return reply(400,{error:'Invalid sync payload'});
     // Phase 3 firmware remains supported; absent events means an empty batch.
     const events = b.events === undefined ? [] : b.events;
     if (!Array.isArray(events) || events.length > 8 || !events.every(validDeviceEvent))
@@ -76,6 +99,10 @@ Deno.serve(async (req: Request) => {
     if (!validSensor(b.sensor)) return reply(400,{error:'Invalid sensor reading'});
     if (b.sensor_alerts !== undefined && !validSensorAlerts(b.sensor_alerts))
       return reply(400,{error:'Invalid sensor alerts'});
+    const latest = b.sensor_protocol === 1;
+    if (latest ? (events.length > 0 || b.sensor_settings_revision === undefined)
+      : (b.sensor !== undefined || (b.sensor_settings_revision ?? 0) !== 0 || b.sensor_alerts?.length > 0))
+      return reply(400,{error:'Fields do not match sensor protocol'});
     const url = Deno.env.get('SUPABASE_URL');
     const key = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
     if (!url || !key) return reply(503,{error:'Server configuration missing'});
@@ -98,25 +125,22 @@ Deno.serve(async (req: Request) => {
       console.error('SmartRoom processor failed', SCHEDULER_RPC, res.status, result?.code); // Never log credentials/body.
       return reply(502,{error:'Database sync failed'});
     }
-    const commands = Array.isArray(result?.commands) ? result.commands
-      .filter((command: unknown) => isRecord(command)
-        && typeof command.id === 'string' && uuid.test(command.id)
-        && (command.channel === 1 || command.channel === 2)
-        && typeof command.state === 'boolean'
-        && isInteger(command.ttl_ms, 0, 30000))
-      .slice(0, 2) : [];
-    const sensorSettings = isRecord(result?.sensor_settings) ? result.sensor_settings : null;
+    const commands = commandList(result?.commands, b.reset);
+    const settings = sensorSettings(result?.sensor_settings);
+    if (!commands || !settings) return reply(502,{error:'Invalid controller response from database'});
     const normalized = {
       commands,
-      event_acks: Array.isArray(result?.event_acks) ? result.event_acks.slice(0, 8) : [],
-      sensor_alert_acks: Array.isArray(result?.sensor_alert_acks) ? result.sensor_alert_acks.slice(0, 2) : [],
-      sensor_settings: sensorSettings ?? {
-        revision: 1, clap_enabled: true, loud_enabled: true, gesture_enabled: true,
-        temp_alerts_enabled: true, distance_cm: 15, high_temp_c: 35,
-      },
+      event_acks: acknowledgements(result.event_acks, events),
+      sensor_alert_acks: acknowledgements(result.sensor_alert_acks, b.sensor_alerts ?? []),
+      sensor_settings: settings,
+      // Older controllers use the original gesture mode, range and hold time.
+      ...(!latest && {settings: {
+        gesture_enabled: result.settings.gesture_enabled, mode: result.settings.mode,
+        distance_cm: result.settings.distance_cm, hold_ms: result.settings.hold_ms,
+      }}),
     };
     const encoded = JSON.stringify(normalized);
-    if (encoded.length >= 4096) return reply(502,{error:'Database response exceeded memory-safe limit'});
+    if (new TextEncoder().encode(encoded).byteLength >= 4096) return reply(502,{error:'Database response exceeded memory-safe limit'});
     return reply(200,normalized);
   } catch { return reply(503,{error:'Device sync temporarily unavailable'}); }
 });

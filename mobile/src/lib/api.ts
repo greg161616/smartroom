@@ -43,7 +43,7 @@ const readSchedules=async(ids:string[])=>ids.length?unwrap(await supabase.from('
 export async function fetchRoom(roomId:string,deviceId:string):Promise<Snapshot>{
  const [room,device,relays,settings,logs]=await Promise.all([
   readRoom(roomId),
-  supabase.from('devices').select('id,name,last_seen,temperature_c,humidity_pct,sensor_valid,sensor_updated_at,sensor_settings_revision').eq('id',deviceId).eq('room_id',roomId).single().then(r=>{
+  supabase.from('devices').select('id,name,last_seen,temperature_c,humidity_pct,sensor_valid,sensor_protocol,sensor_updated_at,sensor_settings_revision').eq('id',deviceId).eq('room_id',roomId).single().then(r=>{
    const row=unwrap(r) as Device & Record<string,unknown>;
    return {
     ...row,
@@ -74,8 +74,18 @@ export async function fetchParts(current:Snapshot,sections:RefreshSection[]):Pro
  if(dirty.has('schedules'))jobs.push(readSchedules(ids).then(x=>{result.schedules=x;}));
  await Promise.all(jobs);return result;
 }
-export async function requestLights(id:string,channel:number,state:boolean){unwrap(await supabase.rpc('request_lights',{p_device:id,p_channel:channel,p_state:state}));}
-export async function saveSettings(id:string,patch:Partial<Omit<Settings,'device_id'>>){unwrap(await supabase.from('device_settings').update(patch).eq('device_id',id).select().single());}
+export async function requestLights(snapshot:Snapshot,channel:number,state:boolean){
+ unwrap(await supabase.rpc('request_lights_from_report',{
+  p_device:snapshot.device.id,p_channel:channel,p_state:state,p_last_seen:snapshot.device.last_seen,
+  p_expected1:snapshot.relays.find(r=>r.channel===1)?.actual_state??null,
+  p_expected2:snapshot.relays.find(r=>r.channel===2)?.actual_state??null,
+ }));
+}
+export type SensorSettingsPatch = Partial<Pick<Settings,
+ 'clap_enabled'|'loud_enabled'|'gesture_enabled'|'temp_alerts_enabled'|'sensor_distance_cm'|'high_temp_c'>>;
+export async function saveSettings(id:string,patch:SensorSettingsPatch){
+ unwrap(await supabase.from('device_settings').update(patch).eq('device_id',id).select('settings_revision').single());
+}
 export type AutomationInput={device:string;channel:number;state:boolean;kind:ScheduleKind;runAt:string|null;time:string|null;minutes:number|null;label:string};
 export async function createAutomation(a:AutomationInput){return unwrap(await supabase.rpc('smartroom_create_automation',{p_device:a.device,p_channel:a.channel,p_state:a.state,p_kind:a.kind,p_run_at:a.runAt,p_time:a.time,p_minutes:a.minutes,p_label:a.label}));}
 export async function manageAutomation(batch:string,action:'enable'|'disable'|'delete'){return unwrap(await supabase.rpc('smartroom_manage_automation',{p_batch:batch,p_action:action}));}

@@ -10,7 +10,7 @@ SmartRoom combines a React Native / Expo Router Android application, Supabase Po
 
 ## Latest-State ESP8266 firmware
 
-The current ESP8266 implementation is the local-first latest-state controller. It keeps physical relay states authoritative, sends only current relay states and latest sensor readings, and does not replay offline relay or alert events. Apply the additive migration [supabase/043.sql](supabase/043.sql), deploy `device-sync`, and flash the firmware as described in [docs/LATEST_STATE_DEPLOYMENT.md](docs/LATEST_STATE_DEPLOYMENT.md). Channel 1 represents lights and channel 2 represents the power supply.
+The current ESP8266 implementation is the local-first latest-state controller. It keeps physical relay states authoritative, sends only current relay states and latest sensor readings, and does not replay offline relay or alert events. Apply additive migrations [supabase/043.sql](supabase/043.sql) and [supabase/044.sql](supabase/044.sql) on older installations, then apply [supabase/045.sql](supabase/045.sql), deploy `device-sync`, and flash the firmware as described in [docs/LATEST_STATE_DEPLOYMENT.md](docs/LATEST_STATE_DEPLOYMENT.md). Channel 1 represents lights and channel 2 represents the power supply.
 
 ## What is included
 

@@ -1,11 +1,11 @@
-import React, {useEffect, useState} from 'react';
-import {Alert, Switch, View} from 'react-native';
+import React, {useState} from 'react';
+import {Switch, View} from 'react-native';
 import Slider from '@react-native-community/slider';
 import * as api from '../lib/api';
 import type {Settings} from '../lib/types';
 import type {Mutate} from '../contexts/DeviceContext';
 import {useDevice} from '../contexts/DeviceContext';
-import {Txt, Card, Button, styles, useTheme} from './ui';
+import {Txt, Card, styles, useTheme} from './ui';
 
 export const Gesture = React.memo(function Gesture({
   settings,
@@ -18,23 +18,20 @@ export const Gesture = React.memo(function Gesture({
 }) {
   const t = useTheme();
   const appliedRevision = useDevice(s => s.data?.device.sensor_settings_revision ?? 0);
-  const [distance, setDistance] = useState(settings.sensor_distance_cm);
-  const [temperature, setTemperature] = useState(settings.high_temp_c);
+  const [distance, setDistance] = useState<number | null>(null);
+  const [temperature, setTemperature] = useState<number | null>(null);
 
-  useEffect(() => setDistance(settings.sensor_distance_cm), [settings.sensor_distance_cm]);
-  useEffect(() => setTemperature(settings.high_temp_c), [settings.high_temp_c]);
-
-  const save = (patch: Partial<Omit<Settings, 'device_id'>>) => {
+  const save = (patch: api.SensorSettingsPatch) => {
     void mutate(() => api.saveSettings(settings.device_id, patch), ['settings']);
   };
-  const pending = settings.settings_revision > appliedRevision;
+  const pending = settings.settings_revision !== appliedRevision;
 
   return (
     <Card>
       <View style={styles.row}>
         <View style={{flex: 1, gap: 4}}>
           <Txt>Sensor settings</Txt>
-          <Txt muted>{pending ? 'Pending · controller is using its previous saved settings' : 'Applied by the controller'}</Txt>
+          <Txt muted>{pending ? 'Waiting for the controller to apply these settings' : 'Applied by the controller'}</Txt>
         </View>
         {pending ? <Txt color={t.warn}>Pending</Txt> : null}
       </View>
@@ -59,10 +56,10 @@ export const Gesture = React.memo(function Gesture({
       </View>
       <View style={styles.row}>
         <Txt muted>Detection distance</Txt>
-        <Txt>{distance} cm</Txt>
+        <Txt>{distance ?? settings.sensor_distance_cm} cm</Txt>
       </View>
       <Slider
-        value={distance}
+        value={settings.sensor_distance_cm}
         minimumValue={5}
         maximumValue={40}
         step={1}
@@ -70,7 +67,7 @@ export const Gesture = React.memo(function Gesture({
         minimumTrackTintColor={t.accent}
         maximumTrackTintColor={t.soft}
         onValueChange={setDistance}
-        onSlidingComplete={value => save({sensor_distance_cm: value})}
+        onSlidingComplete={value => {setDistance(null); save({sensor_distance_cm: value});}}
       />
 
       <Txt>Temperature sensor</Txt>
@@ -82,10 +79,10 @@ export const Gesture = React.memo(function Gesture({
       </View>
       <View style={styles.row}>
         <Txt muted>Warning threshold</Txt>
-        <Txt>{temperature} °C</Txt>
+        <Txt>{temperature ?? settings.high_temp_c} °C</Txt>
       </View>
       <Slider
-        value={temperature}
+        value={settings.high_temp_c}
         minimumValue={20}
         maximumValue={50}
         step={1}
@@ -93,19 +90,7 @@ export const Gesture = React.memo(function Gesture({
         minimumTrackTintColor={t.accent}
         maximumTrackTintColor={t.soft}
         onValueChange={setTemperature}
-        onSlidingComplete={value => save({high_temp_c: value})}
-      />
-      <Button
-        label="Save sensor settings"
-        disabled={busy}
-        onPress={() => {
-          if (!Number.isInteger(distance) || distance < 5 || distance > 40
-            || !Number.isInteger(temperature) || temperature < 20 || temperature > 50) {
-            Alert.alert('Invalid sensor settings', 'Use the displayed sensor ranges.');
-            return;
-          }
-          save({sensor_distance_cm: distance, high_temp_c: temperature});
-        }}
+        onSlidingComplete={value => {setTemperature(null); save({high_temp_c: value});}}
       />
     </Card>
   );

@@ -22,3 +22,13 @@ void setLocal(uint8_t ch,bool on){
   if(ch>1)return;
   noInterrupts();changeRelayFast(ch,on,true);interrupts();
 }
+
+// Compare and switch within one critical section so a local sensor action
+// cannot slip between the revision check and the GPIO write.
+bool applyRemoteIfCurrent(uint8_t ch,bool on,uint32_t sentLocal,bool unreportedLocal){
+  noInterrupts();
+  bool current=!unreportedLocal && localRevision[ch]==sentLocal;
+  if(current)changeRelayFast(ch,on,false);
+  interrupts();
+  return current;
+}

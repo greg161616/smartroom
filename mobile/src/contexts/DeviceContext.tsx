@@ -7,6 +7,7 @@ import {supabase} from '../lib/supabase';
 import {createLiveSync,type LiveState} from '../lib/liveSync';
 import {isDeviceOnline,nextDeadline,SECTIONS,type RefreshSection} from '../lib/liveModel';
 import {err} from '../components/ui';
+import {useNetworkStatus} from '../components/NetworkStatusBanner';
 import {useAuth} from './AppContext';
 import {useWorkspace} from './WorkspaceContext';
 import {useAppUpdates} from '../components/AppUpdateProvider';
@@ -26,6 +27,7 @@ function isCachedSnapshot(value:unknown):value is Snapshot{
 }
 
 function useController(){
+ const offline=useNetworkStatus();
  const {setReloadBlocker}=useAppUpdates();
  const {session}=useAuth();
  const {workspaceOwnerId,isWorkspaceOwner,canAccess}=useWorkspace();
@@ -39,13 +41,10 @@ function useController(){
   setReloadBlocker('device-mutation',busy);
   return()=>setReloadBlocker('device-mutation',false);
  },[busy,setReloadBlocker]);
- const dataRef=useRef<Snapshot|null>(null),runtime=useRef<ReturnType<typeof createLiveSync>|null>(null),write=useRef(false);
+ const runtime=useRef<ReturnType<typeof createLiveSync>|null>(null),write=useRef(false);
  const cacheKey=userId&&workspaceOwnerId?`smartroom-device-snapshot-v1:${userId}:${workspaceOwnerId}`:null;
  useEffect(()=>{
-  if(!workspaceAvailable||!userId||!workspaceOwnerId){
-   dataRef.current=null;
-   return;
-  }
+  if(!workspaceAvailable||!userId||!workspaceOwnerId)return;
   let alive=true,appActive=(AppState.currentState??'active')==='active',hydrated=false,cacheErrorShown=false;
   let cacheWrites=Promise.resolve();
   const manager=createLiveSync({
@@ -60,7 +59,7 @@ function useController(){
     return ()=>{void supabase.removeChannel(channel).catch(()=>{});};
    },
    onSnapshot(snapshot){
-    dataRef.current=snapshot;setData(snapshot);
+    setData(snapshot);
     if(cacheKey){
      cacheWrites=cacheWrites.then(()=>snapshot
       ?AsyncStorage.setItem(cacheKey,JSON.stringify(snapshot))
@@ -86,7 +85,7 @@ function useController(){
      if(raw){
       const cached:unknown=JSON.parse(raw);
       if(!isCachedSnapshot(cached))throw Error('The saved room snapshot is invalid.');
-      if(alive){dataRef.current=cached;setData(cached);}
+      if(alive)setData(cached);
      }
     }catch(error){if(alive)Alert.alert('Offline data cache',err(error));}
    }
@@ -120,12 +119,12 @@ function useController(){
   error:'',
   loading:false,
  },[workspaceAvailable,live]);
- const cloudReady=visibleLive.connection==='live'&&!visibleLive.error;
+ const cloudReady=!offline&&visibleLive.connection==='live'&&!visibleLive.error;
  const online=cloudReady&&isDeviceOnline(visibleData?.device.last_seen,now);
  const control=useCallback((channel:number,state:boolean)=>{
-  const snapshot=dataRef.current;
-  if(snapshot&&runtime.current?.canWrite()&&isDeviceOnline(snapshot.device.last_seen,Date.now()))void mutate(()=>api.requestLights(snapshot.device.id,channel,state),['commands','schedules']);
- },[mutate]);
+  if(cloudReady&&visibleData&&runtime.current?.canWrite()&&isDeviceOnline(visibleData.device.last_seen,Date.now()))
+   void mutate(()=>api.requestLights(visibleData,channel,state),['commands','schedules']);
+ },[cloudReady,visibleData,mutate]);
  return useMemo(()=>({data:visibleData,error:visibleLive.error,loading:visibleLive.loading,busy,now,load,mutate,online,control,disabled:busy||!online,cloudReady,connection:visibleLive.connection}),[visibleData,visibleLive,busy,now,load,mutate,online,control,cloudReady]);
 }
 type DeviceState=ReturnType<typeof useController>;

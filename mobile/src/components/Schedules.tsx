@@ -15,12 +15,12 @@ import {CountdownPicker} from './CountdownPicker';
 type Preset='custom'|'bedtime'|'morning'|'countdown';
 const labels={custom:'Schedule',bedtime:'Bedtime',morning:'Morning',countdown:'Countdown'};
 function defaultScheduleTime(){return manilaDateTime(Date.now()+3600000);}
-function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'relays'|'schedules'>&{device:Pick<Snapshot['device'],'id'>;settings:Pick<Snapshot['settings'],'gesture_enabled'|'mode'>};busy:boolean;mutate:Mutate;now:number;preset?:string}){
+function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'relays'|'schedules'>&{device:Pick<Snapshot['device'],'id'|'sensor_protocol'>;settings:Pick<Snapshot['settings'],'gesture_enabled'|'mode'>};busy:boolean;mutate:Mutate;now:number;preset?:string}){
  const t=useTheme();
  const initialPreset=preset==='bedtime'||preset==='morning'||preset==='countdown'?preset:'custom';
  const [selection,setSelection]=useState<Preset>(initialPreset);
  const [kind,setKind]=useState<ScheduleKind>(initialPreset==='countdown'?'countdown':initialPreset==='custom'?'once':'daily');
- const [channel,setChannel]=useState(0),[state,setState]=useState(initialPreset==='morning');
+ const [channel,setChannel]=useState(1),[state,setState]=useState(initialPreset==='morning');
  const [when,setWhen]=useState(defaultScheduleTime),[time,setTime]=useState(initialPreset==='morning'?'06:00':'22:00'),[minutes,setMinutes]=useState(30);
  const date=when.slice(0,10),onceTime=when.slice(11);
  const selectedTime=kind==='once'?onceTime:time;
@@ -33,7 +33,7 @@ function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'rel
   return()=>{sub.remove();if(id!==null)clearInterval(id);};
  },[hasCountdown]));
  const displayClock=Math.max(clock,now);
- function applyPreset(p:Preset){setSelection(p);setChannel(0);setState(p==='morning');setKind(p==='countdown'?'countdown':p==='custom'?'once':'daily');if(p==='bedtime')setTime('22:00');if(p==='morning')setTime('06:00');if(p==='countdown')setMinutes(30);if(p==='custom')setWhen(defaultScheduleTime());}
+ function applyPreset(p:Preset){setSelection(p);setChannel(1);setState(p==='morning');setKind(p==='countdown'?'countdown':p==='custom'?'once':'daily');if(p==='bedtime')setTime('22:00');if(p==='morning')setTime('06:00');if(p==='countdown')setMinutes(30);if(p==='custom')setWhen(defaultScheduleTime());}
  function save(){
   const iso=kind==='once'?parseManila(when):null;const mins=minutes;
   if(kind==='once'&&(!iso||Date.parse(iso)<=Date.now())){Alert.alert('Invalid date','Select a future Philippine date and time.');return;}
@@ -47,8 +47,8 @@ function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'rel
  return <>
   <Card>
    <View style={styles.row}><Ionicons name="flash-outline" size={26} color={t.accent}/><View style={{flex:1}}><Txt big>Automations</Txt><Txt muted>{active} active · Philippine time (UTC+8)</Txt></View></View>
-   <Txt muted>Schedules run on controller sync, even when the app is closed. A run more than 60 seconds overdue is missed. Presence mode skips scheduled commands.</Txt>
-   {data.settings.gesture_enabled&&data.settings.mode==='presence'?<Txt color={t.warn}>Switch to wave or toggle mode for scheduled switching.</Txt>:null}
+   <Txt muted>Schedules run on controller sync, even when the app is closed. A run more than 60 seconds overdue is missed.</Txt>
+   {data.device.sensor_protocol!==1&&data.settings.gesture_enabled&&data.settings.mode==='presence'?<Txt color={t.warn}>The legacy controller skips schedules while presence mode is enabled.</Txt>:null}
   </Card>
   <Txt muted>QUICK PRESETS</Txt>
   <View style={styles.row}>
@@ -59,14 +59,14 @@ function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'rel
    <View style={styles.row}><View style={{flex:1}}><Button label="Custom" secondary={selection!=='custom'} disabled={busy} onPress={()=>applyPreset('custom')}/></View><View style={{flex:1}}><Button label="Countdown" secondary={selection!=='countdown'} disabled={busy} onPress={()=>applyPreset('countdown')}/></View></View>
    <Txt muted>REPEAT</Txt>
    <View style={styles.row}>{(['once','daily','countdown'] as const).map(k=><View key={k} style={{flex:1}}><Button label={kindName(k)} secondary={kind!==k} disabled={busy} onPress={()=>{setKind(k);setSelection('custom');}}/></View>)}</View>
-   <Txt muted>LIGHTS</Txt>
+   <Txt muted>OUTPUTS</Txt>
    <View style={styles.row}>{[{channel:0,name:'Both'},...data.relays].map(r=><View key={r.channel} style={{flex:1}}><Button label={r.name} secondary={channel!==r.channel} disabled={busy} onPress={()=>setChannel(r.channel)}/></View>)}</View>
    <Txt muted>ACTION</Txt>
    <View style={styles.row}><View style={{flex:1}}><Button label="Turn on" secondary={!state} disabled={busy} onPress={()=>{setState(true);if(selection==='bedtime')setSelection('custom');}}/></View><View style={{flex:1}}><Button label="Turn off" secondary={state} disabled={busy} onPress={()=>{setState(false);if(selection==='morning')setSelection('custom');}}/></View></View>
    {kind==='countdown'?<CountdownPicker value={minutes} onChange={setMinutes} disabled={busy}/>:<SchedulePickers date={date} time={selectedTime} showDate={kind==='once'} disabled={busy} onDate={d=>setWhen(old=>`${d} ${old.slice(11)}`)} onTime={v=>{if(kind==='once')setWhen(old=>`${old.slice(0,10)} ${v}`);else setTime(v);}}/>}
    <View style={local.summary}>
     <Txt muted>PREVIEW</Txt>
-    <View style={styles.row}><Ionicons name={state?'bulb-outline':'moon-outline'} color={t.accent} size={24}/><View style={{flex:1,gap:3}}><Txt>{channel===0?'Both lights':data.relays.find(r=>r.channel===channel)?.name??'Light'} · Turn {state?'ON':'OFF'}</Txt><Txt muted>{kind==='countdown'?`After ${durationText(minutes)}`:kind==='daily'?`Every day at ${displayTime12(time)} PHT`:`${displayDate(date)} at ${displayTime12(onceTime)} PHT`}</Txt></View></View>
+    <View style={styles.row}><Ionicons name={state?'bulb-outline':'moon-outline'} color={t.accent} size={24}/><View style={{flex:1,gap:3}}><Txt>{channel===0?'Lights + power supply':data.relays.find(r=>r.channel===channel)?.name??'Light'} · Turn {state?'ON':'OFF'}</Txt><Txt muted>{kind==='countdown'?`After ${durationText(minutes)}`:kind==='daily'?`Every day at ${displayTime12(time)} PHT`:`${displayDate(date)} at ${displayTime12(onceTime)} PHT`}</Txt></View></View>
    </View>
    <Button label={kind==='countdown'?'Start countdown':'Save automation'} disabled={busy} onPress={save}/>
   </Card>
@@ -85,4 +85,4 @@ function SchedulesContent({data,busy,mutate,now,preset}:{data:Pick<Snapshot,'rel
 }
 const local=StyleSheet.create({timer:{paddingVertical:6,alignItems:'center',gap:4},summary:{paddingVertical:6,gap:8}});
 
-export const Schedules=React.memo(SchedulesContent,(a,b)=>a.data.device.id===b.data.device.id&&a.data.relays===b.data.relays&&a.data.settings.gesture_enabled===b.data.settings.gesture_enabled&&a.data.settings.mode===b.data.settings.mode&&a.data.schedules===b.data.schedules&&a.busy===b.busy&&a.mutate===b.mutate&&a.now===b.now&&a.preset===b.preset);
+export const Schedules=React.memo(SchedulesContent,(a,b)=>a.data.device.id===b.data.device.id&&a.data.device.sensor_protocol===b.data.device.sensor_protocol&&a.data.relays===b.data.relays&&a.data.settings.gesture_enabled===b.data.settings.gesture_enabled&&a.data.settings.mode===b.data.settings.mode&&a.data.schedules===b.data.schedules&&a.busy===b.busy&&a.mutate===b.mutate&&a.now===b.now&&a.preset===b.preset);

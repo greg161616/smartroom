@@ -8,16 +8,23 @@ struct ClapLogic {
   uint32_t first = 0, lastPulse = 0, lastToggle = 0;
   void reset() { pending = false; havePulse = false; }
   ClapResult pulse(uint32_t at, uint32_t now, bool enabled,
-                   uint16_t minGap, uint16_t maxGap, uint16_t debounce,
+                   uint16_t minGap, uint16_t maxGap, uint16_t maxBurst,
                    uint16_t cooldown) {
     // Never react to a long-delayed burst after a scheduler stall.
     if (!enabled || now - at > maxGap + 400UL) { reset(); return {false,false}; }
-    if (havePulse && at - lastPulse < debounce) return {false,false};
+    // Measure silence from the most recent raw edge. A continuous train of
+    // comparator pulses must not turn into a new clap every debounce interval.
+    bool sameBurst = havePulse && at - lastPulse < minGap;
     havePulse = true; lastPulse = at;
     if (haveToggle && at - lastToggle < cooldown) { pending=false; return {false,false}; }
+    if (sameBurst) {
+      if (pending && at - first > maxBurst) {
+        pending=false; return {false,true}; // one sustained sound
+      }
+      return {false,false};
+    }
     if (!pending) { pending=true; first=at; return {false,false}; }
     uint32_t gap=at-first;
-    if (gap < minGap) return {false,false};
     if (gap <= maxGap) {
       pending=false; haveToggle=true; lastToggle=at;
       return {true,false}; // matched clap pair: suppress loud alert

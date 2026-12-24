@@ -5,6 +5,7 @@ export type Device = {
  temperature_c:number|null;
  humidity_pct:number|null;
  sensor_valid:boolean;
+ sensor_protocol:number;
  sensor_updated_at:string|null;
  sensor_settings_revision:number;
 };

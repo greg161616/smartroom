@@ -15,6 +15,16 @@ assert.equal(m.parseSignal({...signal,revision:'23'}).revision,23);
 assert.throws(()=>m.parseSignal({...signal,revision:null}));
 assert.equal(m.isDeviceOnline(signal.last_seen,start+24999),true);assert.equal(m.isDeviceOnline(signal.last_seen,start+25000),false);
 assert.equal(m.nextDeadline(initial,start),start+25000);
+const climate=m.parseSignal({...signal,sensor_protocol:1,sensor_valid:true,temperature_c:'29.5',
+ humidity_pct:65,sensor_updated_at:signal.last_seen,sensor_settings_revision:3});
+const reported=m.mergeDevice(initial.device,climate);
+assert.equal(reported.temperature_c,29.5);
+assert.equal(reported.sensor_settings_revision,3);
+assert.equal(m.nextDeadline({...initial,device:reported},start+25000),start+m.CLIMATE_FRESH_MS);
+const calls=[];
+const api=load('lib/api.ts',{'./liveModel':m,'./supabase':{supabase:{rpc:async(name,args)=>{
+ calls.push({name,args});return {data:1,error:null};
+}}}});
 const queuedCommands=[
  {status:'pending',expires_at:new Date(start+30000).toISOString()},
  {status:'applied',expires_at:new Date(start+31000).toISOString()},
@@ -51,6 +61,10 @@ assert.equal(m.mergeDevice(initial.device,{...signal,last_seen:null}).last_seen,
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(pred,label){for(let i=0;i<100;i++){if(pred())return;await sleep(3);}throw Error('Timed out: '+label);}
 (async()=>{
+ await api.requestLights(initial,1,true);
+ assert.deepEqual(plain(calls),[{name:'request_lights_from_report',args:{
+  p_device:'d',p_channel:1,p_state:true,p_last_seen:signal.last_seen,p_expected1:false,p_expected2:null,
+ }}]);
  let current=plain(initial),row=plain(signal),connections=[],reads=[],full=0,signals=0,last=null,state=null,hold=null,holdFull=null,closed=0,failNext=false;
  const mgr=createLiveSync({
   discover:async()=>({roomId:'room',deviceId:'d'}),fetchLive:async()=>plain(row),fetchRoom:async()=>{full++;if(holdFull)await holdFull;return plain(current);},

@@ -10,6 +10,7 @@
 #include "relay_control.h"
 #include "sensors.h"
 #include "settings_store.h"
+#include "sync_response.h"
 
 BearSSL::X509List* roots=nullptr;
 char ack[2][37]={}, rejectedId[2][37]={};
@@ -19,21 +20,8 @@ uint32_t lastSuccess=0,lastAttempt=0,lastWifi=0,lastTelemetry=0;
 uint32_t retryDelay=SYNC_INTERVAL_MS;
 bool firstAttempt=true,telemetrySent=false;
 constexpr size_t REQUEST_BODY_CAPACITY=1024;
-constexpr int MAX_SYNC_RESPONSE_BYTES=4096;
-// ArduinoJson custom reader: enforce byte budget even without Content-Length.
-// No extra body buffer. Stream itself retains its configured timeout.
-struct BoundedResponseReader {
-  Stream& source;
-  size_t remaining;
-  uint32_t started;
-  BoundedResponseReader(Stream& s,size_t limit,uint32_t at):source(s),remaining(limit),started(at){}
-  size_t readBytes(char* buffer,size_t length){
-    if(!remaining||millis()-started>=MAX_RESPONSE_MS)return 0;
-    if(length>remaining)length=remaining;
-    size_t got=source.readBytes(buffer,length);remaining-=got;return got;
-  }
-  int read(){char c;return readBytes(&c,1)==1?(unsigned char)c:-1;}
-};
+static uint8_t syncBuffer[SYNC_BUFFER_BYTES];
+static_assert(REQUEST_BODY_CAPACITY <= sizeof(syncBuffer), "Request must fit in sync buffer");
 // No relay events, alert histories or resend queues.
 void markOffline(){
   if(synced)Serial.println(F("Cloud offline; physical relay states retained"));
@@ -77,6 +65,33 @@ void syncHttpFailed(HTTPClient& http,int status){
   else Serial.printf("HTTPS transport error: %d\n",status);
   http.end();syncFailed("Cloud sync failed; retry scheduled");
 }
+bool exchangeSync(size_t requestBytes, size_t& responseBytes, uint32_t& started){
+  BearSSL::WiFiClientSecure client;
+  client.setBufferSizes(4096,1024);client.setTrustAnchors(roots);client.setTimeout(3500);
+  HTTPClient http;http.useHTTP10(true);http.setTimeout(3500);http.setReuse(false);
+  if(!http.begin(client,SYNC_URL)){syncFailed("HTTPS could not start");return false;}
+  http.addHeader("Accept-Encoding","identity");
+  http.addHeader("Content-Type","application/json");http.addHeader("x-device-token",DEVICE_TOKEN);
+  started=millis();
+  int status=http.POST(syncBuffer,requestBytes);
+  if(status!=200){syncHttpFailed(http,status);return false;}
+  int declared=http.getSize();
+  if(declared >= (int)sizeof(syncBuffer)){http.end();syncFailed("Sync reply exceeds 4095 bytes");return false;}
+  uint32_t headersAt=millis();
+  SyncResponseBody body(syncBuffer,headersAt);
+  // getStream() exposes raw transfer framing. Let HTTPClient decode it before JSON parsing.
+  int transferred=http.writeToPrint(&body);
+  responseBytes=body.size();
+  bool bodyTimeout=body.timedOut();
+  http.end();
+  if(bodyTimeout || responseBytes >= sizeof(syncBuffer) || transferred <= 0
+    || (size_t)transferred != responseBytes || (declared >= 0 && (size_t)declared != responseBytes)){
+    Serial.printf("Sync reply: HTTP 200, declared=%d, received=%u, transfer=%d, headers=%lu ms, body timeout=%d\n",
+      declared,(unsigned)responseBytes,transferred,(unsigned long)(headersAt-started),bodyTimeout);
+    syncFailed("Incomplete, oversized or timed-out sync body");return false;
+  }
+  return true;
+} // Release HTTP and TLS memory before allocating the JSON document.
 void syncCloud(){
   if(!cloudConfigured)return;
   if(WiFi.status()!=WL_CONNECTED||time(nullptr)<1700000000||!roots){
@@ -104,7 +119,6 @@ void syncCloud(){
   uint8_t alertMask=0;
   {esp8266::InterruptLock lock;alertMask=liveAlerts.take();}
   // Captured online notifications are attempted once only; failed requests do not replay them.
-  static char body[REQUEST_BODY_CAPACITY];
   size_t bodyLength=0;
   {
     JsonDocument request;
@@ -135,40 +149,29 @@ void syncCloud(){
       }
     }
     bodyLength=measureJson(request);
-    if(request.overflowed()||bodyLength==0||bodyLength>=sizeof(body)||serializeJson(request,body,sizeof(body))!=bodyLength){
+    if(request.overflowed()||bodyLength==0||bodyLength>=REQUEST_BODY_CAPACITY||
+       serializeJson(request,syncBuffer,REQUEST_BODY_CAPACITY)!=bodyLength){
       syncFailed("Request exceeded memory-safe limit");return;
     }
   } // Free the JSON request document before allocating TLS buffers.
   Serial.printf("Cloud sync: heap=%u, bytes=%u\n",ESP.getFreeHeap(),(unsigned)bodyLength);
-  BearSSL::WiFiClientSecure client;
-  client.setBufferSizes(4096,1024);client.setTrustAnchors(roots);client.setTimeout(3500);
-  HTTPClient http;http.useHTTP10(true);http.setTimeout(3500);http.setReuse(false);
-  if(!http.begin(client,SYNC_URL)){syncFailed("HTTPS could not start");return;}
-  http.addHeader("Accept-Encoding","identity");
-  http.addHeader("Content-Type","application/json");http.addHeader("x-device-token",DEVICE_TOKEN);
-  uint32_t started=millis();int status=http.POST(reinterpret_cast<uint8_t*>(body),bodyLength);
-  if(status!=200){syncHttpFailed(http,status);return;}
-  int responseLength=http.getSize();
-  if(responseLength>MAX_SYNC_RESPONSE_BYTES){http.end();syncFailed("Response too large");return;}
-  JsonDocument filter;
-  filter["commands"][0]["id"]=true;filter["commands"][0]["channel"]=true;
-  filter["commands"][0]["state"]=true;filter["commands"][0]["ttl_ms"]=true;
-  if(ENABLE_SENSOR_CLOUD){
-    filter["sensor_settings"]["revision"]=true;
-    filter["sensor_settings"]["clap_enabled"]=true;
-    filter["sensor_settings"]["loud_enabled"]=true;
-    filter["sensor_settings"]["gesture_enabled"]=true;
-    filter["sensor_settings"]["temp_alerts_enabled"]=true;
-    filter["sensor_settings"]["distance_cm"]=true;
-    filter["sensor_settings"]["high_temp_c"]=true;
-  }
+  uint32_t started;
+  size_t responseBytes;
+  if(!exchangeSync(bodyLength,responseBytes,started))return;
   JsonDocument doc;
-  BoundedResponseReader reader(http.getStream(),MAX_SYNC_RESPONSE_BYTES,started);
-  auto e=deserializeJson(doc,reader,DeserializationOption::Filter(filter),DeserializationOption::NestingLimit(4));
-  http.end();
+  auto e=deserializeJson(doc,syncBuffer,responseBytes,DeserializationOption::NestingLimit(4));
   uint32_t elapsed=millis()-started;
-  if(e||doc.overflowed()||filter.overflowed()||elapsed>MAX_RESPONSE_MS||!doc["commands"].is<JsonArray>()||doc["commands"].size()>2){
-    syncFailed("Invalid or slow server response");return;
+  if(e||doc.overflowed()){
+    Serial.printf("Sync JSON: %s, received=%u, elapsed=%lu ms, heap=%u\n",
+      e.c_str(),(unsigned)responseBytes,(unsigned long)elapsed,ESP.getFreeHeap());
+    syncFailed("Could not decode sync reply");return;
+  }
+  if(!doc["commands"].is<JsonArray>()||doc["commands"].size()>2){
+    syncFailed("Sync reply needs a commands array with at most two entries");return;
+  }
+  if(elapsed>=OFFLINE_MS){
+    Serial.printf("Sync took %lu ms\n",(unsigned long)elapsed);
+    syncFailed("Sync reply arrived outside the online window");return;
   }
   // The accepted snapshot may be older than the current physical relay state.
   confirmedRevision[0]=sentRevision[0];confirmedRevision[1]=sentRevision[1];
@@ -202,11 +205,10 @@ void syncCloud(){
     if(wasReset){strncpy(rejectedId[i],id,36);rejectedId[i][36]='\0';continue;}
     if(strcmp(rejectedId[i],id)==0)continue;
     // An unreported local action or one during the request wins; never ack it as executed.
-    noInterrupts();
-    bool conflict=pendingLocal[i]||localRevision[i]!=sentLocalRevision[i];
-    if(!conflict)changeRelayFast(i,on,false);
-    interrupts();
-    if(conflict){strncpy(rejectedId[i],id,36);rejectedId[i][36]='\0';Serial.println(F("Remote command superseded by local action"));continue;}
+    if(!applyRemoteIfCurrent(i,on,sentLocalRevision[i],pendingLocal[i])){
+      strncpy(rejectedId[i],id,36);rejectedId[i][36]='\0';
+      Serial.println(F("Remote command superseded by local action"));continue;
+    }
     Serial.printf("Remote relay %u -> %s\n",ch,on?"ON":"OFF");
     strncpy(ack[i],id,36);ack[i][36]='\0';
   }
